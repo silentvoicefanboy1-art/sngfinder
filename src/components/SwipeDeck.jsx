@@ -4,6 +4,7 @@ import { fmtTime } from './ui.jsx';
 
 export default function SwipeDeck({
   tracks,
+  resetKey,
   nowPlayingId,
   playing,
   onPlay,
@@ -19,11 +20,12 @@ export default function SwipeDeck({
   const [flash, setFlash] = useState(null);
   const autoRef = useRef('');
 
-  // Reset the deck whenever the result set changes.
+  // Reset the deck whenever a new search / filter set is applied.
   useEffect(() => {
+    autoRef.current = '';
     setIndex(0);
     setStats({ seen: 0, saved: 0 });
-  }, [tracks]);
+  }, [resetKey]);
 
   const track = tracks[index];
 
