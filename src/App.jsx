@@ -1786,7 +1786,7 @@ export default function App() {
               >
                 Album rabbit hole: {digTrack.album || digTrack.title}
                 <span className="block text-[10px] font-bold text-zinc-500">
-                  instrumental, type-beat and B-side variants
+                  official album tracks and B-side cuts
                 </span>
               </button>
               <button
@@ -1796,7 +1796,7 @@ export default function App() {
               >
                 Remix / sample flip of {digTrack.title}
                 <span className="block text-[10px] font-bold text-zinc-500">
-                  chopped, flipped and slowed edits
+                  chopped, flipped and remix edits
                 </span>
               </button>
             </div>

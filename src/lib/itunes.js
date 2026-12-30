@@ -7,9 +7,31 @@
 const APPLE_PREFIX = 'https://apple.com';
 
 const JUNK_RE =
-  /(karaoke|tribute|ringtone|originally performed|made famous|in the style of|cover version|backing track|sound alike|8-bit|music box version|covers?\s+of)/i;
+  /(tribute|ringtone|originally performed|made famous|in the style of|cover version|sound alike|8-bit|music box version|covers?\s+of)/i;
 
 const CLASSIC_COVER_RE = /^\s*(cover|cover version)\s*$/i;
+
+// Vocal-only discovery guard. Each entry is filtered out unless the user's own
+// query contains that term (e.g. searching "slowed" deliberately).
+const NON_VOCAL_TERMS = [
+  { id: 'instrumental', re: /instrumental/i },
+  { id: 'type beat', re: /type[\s-]*beats?/i },
+  { id: 'karaoke', re: /karaoke/i },
+  { id: 'backing track', re: /backing[\s-]*track/i },
+  { id: 'sped up', re: /sped[\s-]*up/i },
+  { id: 'slowed', re: /slowed/i },
+  { id: '8d audio', re: /8[\s-]?d\s*audio/i },
+];
+
+/** True when the track/album/artist text contains a non-vocal term the user did not type. */
+export function blockedAsNonVocal(track, userQuery = '') {
+  const fieldText = [track.trackName, track.collectionName, track.artistName]
+    .filter(Boolean)
+    .join(' ');
+  if (!fieldText) return false;
+  const query = String(userQuery || '');
+  return NON_VOCAL_TERMS.some((term) => term.re.test(fieldText) && !term.re.test(query));
+}
 
 export const SOUND_PROFILES = [
   { id: 'all', label: 'All' },
@@ -75,7 +97,7 @@ function hash(str) {
   return Math.abs(h);
 }
 
-const BLEND_HINTS = ['type beat', 'moody mix', 'late night', 'ambient mix', 'melodic'];
+const BLEND_HINTS = ['official audio', 'top songs', 'vocal mix', 'popular tracks', 'album tracks'];
 
 /** Build the 5 query streams for a single seed or a 2-seed Vibe Blender. */
 export function buildStreams(seedA, seedB = '') {
@@ -89,17 +111,17 @@ export function buildStreams(seedA, seedB = '') {
       { id: 'exactA', label: 'Exact · ' + a, term: a },
       { id: 'exactB', label: 'Exact · ' + b, term: b },
       { id: 'blend', label: 'Blended Vibe', term: a + ' ' + b },
-      { id: 'inst', label: 'Instrumental / Type', term: a + ' ' + b + ' type beat instrumental' },
-      { id: 'deep', label: 'Deep Album Cuts', term: a + ' ' + b + ' album' },
+      { id: 'top', label: 'Top Tracks', term: a + ' ' + b + ' top tracks' },
+      { id: 'deep', label: 'Official Album Tracks', term: a + ' ' + b + ' official album tracks' },
     ];
   }
 
   const seed = a || b;
   return [
     { id: 'exact', label: 'Exact Matches', term: seed },
+    { id: 'top', label: 'Top Tracks', term: seed + ' top tracks' },
     { id: 'blend', label: 'Blended Artist / Genre', term: seed + ' ' + hint },
-    { id: 'inst', label: 'Instrumental / Type Beat', term: seed + ' instrumental type beat' },
-    { id: 'deep', label: 'Deep Album Cuts', term: seed + ' album' },
+    { id: 'deep', label: 'Official Album Tracks', term: seed + ' official album tracks' },
     { id: 'sound', label: 'Sound / Remix', term: seed + ' remix edit' },
   ];
 }
@@ -263,10 +285,17 @@ export function normalizeTrack(raw, streamId) {
   };
 }
 
-function isJunk(t) {
+function isJunk(t, userQuery = '') {
   const text = t.title + ' ' + t.album + ' ' + t.artist;
   if (JUNK_RE.test(text)) return true;
   if (CLASSIC_COVER_RE.test(t.title)) return true;
+  if (
+    blockedAsNonVocal(
+      { trackName: t.title, collectionName: t.album, artistName: t.artist },
+      userQuery
+    )
+  )
+    return true;
   if (!t.preview) return true; // unplayable previews are useless in a studio app
   return false;
 }
@@ -279,6 +308,7 @@ export async function searchVibes(seedA, seedB = '', skippedIds = []) {
   const streams = buildStreams(seedA, seedB);
   if (!streams.length) return { tracks: [], streams: [], queries: [] };
 
+  const userQuery = [seedA, seedB].filter(Boolean).join(' ');
   const skipped = new Set(skippedIds.map(String));
   const settled = await Promise.all(
     streams.map(async (s) => {
@@ -315,7 +345,7 @@ export async function searchVibes(seedA, seedB = '', skippedIds = []) {
   const tracks = [];
   for (const t of byId.values()) {
     if (skipped.has(t.id)) continue;
-    if (isJunk(t)) continue;
+    if (isJunk(t, userQuery)) continue;
     t.isGem = rarityOf(t, t.streams) === 'gem';
     tracks.push(t);
   }
@@ -365,9 +395,9 @@ export function buildMixtapeStreams(scenario) {
   return [
     { id: 'scenario', label: 'Scenario Core', term: text },
     { id: 'mood', label: 'Mood Match', term: mood + ' vibes' },
-    { id: 'inst', label: 'Instrumental Bed', term: core + ' instrumental type beat' },
+    { id: 'top', label: 'Top Tracks', term: core + ' top tracks' },
+    { id: 'deep', label: 'Official Album Tracks', term: core + ' official album tracks' },
     { id: 'blend', label: 'Genre Blend', term: core + ' playlist mix' },
-    { id: 'deep', label: 'Deep Cuts', term: core + ' album deep cuts' },
   ];
 }
 
@@ -406,7 +436,7 @@ export async function searchMixtape(scenario, skippedIds = [], target = 15) {
   const pool = [];
   for (const t of byId.values()) {
     if (skipped.has(t.id)) continue;
-    if (isJunk(t)) continue;
+    if (isJunk(t, scenario)) continue;
     t.isGem = rarityOf(t, t.streams) === 'gem';
     pool.push(t);
   }
