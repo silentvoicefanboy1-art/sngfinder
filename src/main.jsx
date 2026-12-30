@@ -1,7 +1,6 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import './index.css';
-import './theme.css';
 import App from './App.jsx';
 
 const rootEl = document.getElementById('root');
@@ -15,12 +14,12 @@ try {
 } catch (err) {
   // Never leave the user on a blank screen.
   rootEl.innerHTML =
-    '<div style="padding:40px;font-family:system-ui;color:#f4f4f5;background:#020204">SpotVibe TRANSCENDENCE could not start. Please reload the page.</div>';
+    '<div style="padding:40px;font-family:system-ui;color:#f4f4f5;background:#121212">SpotVibe Trackify: APEX OMNIVERSE could not start. Please reload the page.</div>';
 }
 
 window.addEventListener('error', (e) => {
-  if (e?.message) console.warn('[TRANSCENDENCE] guarded error:', e.message);
+  if (e?.message) console.warn('[APEX OMNIVERSE] guarded error:', e.message);
 });
 window.addEventListener('unhandledrejection', (e) => {
-  console.warn('[TRANSCENDENCE] guarded rejection:', e?.reason?.message || e?.reason);
+  console.warn('[APEX OMNIVERSE] guarded rejection:', e?.reason?.message || e?.reason);
 });
