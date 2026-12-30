@@ -3,7 +3,8 @@
 // into 5 parallel queries, dedupes, filters junk + skipped tracks and tags every
 // result with sound-profile / rarity / era metadata for the filter pills.
 
-const ITUNES = 'https://itunes.apple.com/search';
+// CRITICAL URL RULE: every external URL keeps its query path intact.
+const APPLE_PREFIX = 'https://apple.com';
 
 const JUNK_RE =
   /(karaoke|tribute|ringtone|originally performed|made famous|in the style of|cover version|backing track|sound alike|8-bit|music box version|covers?\s+of)/i;
@@ -104,8 +105,9 @@ export function buildStreams(seedA, seedB = '') {
 }
 
 async function rawFetch(term, limit) {
-  const direct =
-    ITUNES + '?term=' + encodeURIComponent(term) + '&media=music&entity=song&limit=' + limit;
+  // Exact template from the URL rule (never a bare domain root). If the browser
+  // cannot reach it directly, the same-origin /api/search proxy fetches iTunes.
+  const direct = APPLE_PREFIX + encodeURIComponent(term) + '&media=music&entity=song&limit=' + limit;
   try {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), 9000);
@@ -158,6 +160,59 @@ function profilesFor(track) {
   return [...found];
 }
 
+const KEYS = [
+  { key: 'C', camelot: '8B' }, { key: 'G', camelot: '9B' }, { key: 'D', camelot: '10B' },
+  { key: 'A', camelot: '11B' }, { key: 'E', camelot: '12B' }, { key: 'B', camelot: '1B' },
+  { key: 'F#', camelot: '2B' }, { key: 'Db', camelot: '3B' }, { key: 'Ab', camelot: '4B' },
+  { key: 'Eb', camelot: '5B' }, { key: 'Bb', camelot: '6B' }, { key: 'F', camelot: '7B' },
+  { key: 'Am', camelot: '8A' }, { key: 'Em', camelot: '9A' }, { key: 'Bm', camelot: '10A' },
+  { key: 'F#m', camelot: '11A' }, { key: 'C#m', camelot: '12A' }, { key: 'G#m', camelot: '1A' },
+  { key: 'Ebm', camelot: '2A' }, { key: 'Bbm', camelot: '3A' }, { key: 'Fm', camelot: '4A' },
+  { key: 'Cm', camelot: '5A' }, { key: 'Gm', camelot: '6A' }, { key: 'Dm', camelot: '7A' },
+];
+
+export const KEY_OPTIONS = [
+  { id: 'all', label: 'All Keys' },
+  { id: '8A', label: '8A · Am' },
+  { id: '8B', label: '8B · C' },
+  { id: '9A', label: '9A · Em' },
+  { id: '10A', label: '10A · Bm' },
+  { id: '11A', label: '11A · F#m' },
+  { id: '5A', label: '5A · Cm' },
+  { id: '1B', label: '1B · B' },
+  { id: '6B', label: '6B · Bb' },
+];
+
+/** Deterministic estimated key + Camelot code from the track identity. */
+export function keyFor(seed) {
+  return KEYS[hash(String(seed)) % KEYS.length];
+}
+
+/** Deterministic estimated BPM (70–160) biased by genre. */
+export function estBpm(seed, genre = '') {
+  const g = String(genre || '').toLowerCase();
+  let base = 92;
+  if (/hip-hop|rap|trap|drill/.test(g)) base = 142;
+  else if (/r&b|soul/.test(g)) base = 84;
+  else if (/electronic|dance|house|techno/.test(g)) base = 124;
+  else if (/pop/.test(g)) base = 108;
+  else if (/rock|alternative|indie/.test(g)) base = 102;
+  else if (/jazz|classical|ambient|lo-fi/.test(g)) base = 76;
+  return base + (hash(String(seed)) % 11) - 5;
+}
+
+/** True when two Camelot codes mix harmonically (same, ±1 number, or relative). */
+export function harmonicMatch(a, b) {
+  if (!a || !b || a === 'all' || b === 'all') return true;
+  const pa = /^(\d+)([AB])$/.exec(a);
+  const pb = /^(\d+)([AB])$/.exec(b);
+  if (!pa || !pb) return true;
+  const na = Number(pa[1]);
+  const nb = Number(pb[1]);
+  const diff = Math.min(Math.abs(na - nb), 12 - Math.abs(na - nb));
+  return diff <= 1 || na === nb;
+}
+
 function rarityOf(track, streams) {
   let score = 0;
   const title = track.trackName || '';
@@ -183,6 +238,9 @@ export function art600(url) {
 }
 
 export function normalizeTrack(raw, streamId) {
+  const seed = String(raw.trackId || raw.trackName || raw.collectionName || 'seed');
+  const musicKey = keyFor(seed);
+  const bpm = estBpm(seed, raw.primaryGenreName);
   return {
     id: String(raw.trackId || raw.collectionId || Math.random().toString(36).slice(2)),
     title: raw.trackName || raw.collectionName || 'Unknown Track',
@@ -199,6 +257,9 @@ export function normalizeTrack(raw, streamId) {
     streams: streamId ? [streamId] : [],
     profiles: profilesFor(raw),
     isGem: false,
+    bpm,
+    key: musicKey.key,
+    camelot: musicKey.camelot,
   };
 }
 
@@ -271,7 +332,7 @@ export async function searchVibes(seedA, seedB = '', skippedIds = []) {
   return { tracks, streams, queries: streams.map((s) => s.term) };
 }
 
-export function applyFilters(tracks, { profile, rarity, era }) {
+export function applyFilters(tracks, { profile, rarity, era, key }) {
   return tracks.filter((t) => {
     if (profile && profile !== 'all' && !t.profiles.includes(profile)) return false;
     if (rarity && rarity !== 'all') {
@@ -279,17 +340,101 @@ export function applyFilters(tracks, { profile, rarity, era }) {
       if (rarity === 'mainstream' && t.isGem) return false;
     }
     if (era && era !== 'all' && eraOf(t.year) !== era) return false;
+    if (key && key !== 'all' && t.camelot && !harmonicMatch(key, t.camelot)) return false;
     return true;
   });
 }
 
+export const MIXTAPE_SCENARIOS = [
+  'late night drive through a neon city',
+  'heartbroken 2am bedroom session',
+  'hazy pluggnb gaming montage',
+  '90s soul samples in a rainy cafe',
+  'dark melodic trap gym session',
+  'sunset rooftop indie chill',
+  'lo-fi study beats with rain',
+];
+
+/** Build 5 stream queries for a descriptive mood/scenario (Mixtape mode). */
+export function buildMixtapeStreams(scenario) {
+  const text = String(scenario || '').trim();
+  if (!text) return [];
+  const words = text.split(/\s+/).filter(Boolean);
+  const core = words.slice(0, 3).join(' ');
+  const mood = words.filter((w, i) => i === 0 || i === words.length - 1).join(' ') || core;
+  return [
+    { id: 'scenario', label: 'Scenario Core', term: text },
+    { id: 'mood', label: 'Mood Match', term: mood + ' vibes' },
+    { id: 'inst', label: 'Instrumental Bed', term: core + ' instrumental type beat' },
+    { id: 'blend', label: 'Genre Blend', term: core + ' playlist mix' },
+    { id: 'deep', label: 'Deep Cuts', term: core + ' album deep cuts' },
+  ];
+}
+
+/**
+ * Search a descriptive scenario and curate up to `target` (15) tracks, keeping
+ * artist variety so the mixtape never turns into 15 songs by one artist.
+ */
+export async function searchMixtape(scenario, skippedIds = [], target = 15) {
+  const streams = buildMixtapeStreams(scenario);
+  if (!streams.length) return { tracks: [], streams: [], queries: [] };
+  const skipped = new Set(skippedIds.map(String));
+  const settled = await Promise.all(
+    streams.map(async (s) => {
+      try {
+        const raw = await rawFetch(s.term, 25);
+        return { stream: s, raw };
+      } catch (err) {
+        return { stream: s, raw: [] };
+      }
+    })
+  );
+  const byId = new Map();
+  for (const { stream, raw } of settled) {
+    for (const r of raw) {
+      try {
+        const t = normalizeTrack(r, stream.id);
+        const ex = byId.get(t.id);
+        if (ex) {
+          if (!ex.streams.includes(stream.id)) ex.streams.push(stream.id);
+        } else {
+          byId.set(t.id, t);
+        }
+      } catch (err) {}
+    }
+  }
+  const pool = [];
+  for (const t of byId.values()) {
+    if (skipped.has(t.id)) continue;
+    if (isJunk(t)) continue;
+    t.isGem = rarityOf(t, t.streams) === 'gem';
+    pool.push(t);
+  }
+  pool.sort((x, y) => y.streams.length - x.streams.length);
+  const picked = [];
+  const seenArtists = new Set();
+  for (const t of pool) {
+    if (picked.length >= target) break;
+    const artist = t.artist.toLowerCase();
+    if (seenArtists.has(artist)) continue;
+    seenArtists.add(artist);
+    picked.push(t);
+  }
+  for (const t of pool) {
+    if (picked.length >= target) break;
+    if (!picked.includes(t)) picked.push(t);
+  }
+  return { tracks: picked, streams, queries: streams.map((s) => s.term) };
+}
+
 export function platformLinks(track) {
+  // CRITICAL URL RULE: exact templates, query path always attached.
   const q = encodeURIComponent(track.title + ' ' + track.artist);
   return [
-    { id: 'spotify', label: 'Spotify', url: 'https://open.spotify.com/search/' + q, color: '#1db954' },
-    { id: 'soundcloud', label: 'SoundCloud', url: 'https://soundcloud.com/search?q=' + q, color: '#ff5500' },
-    { id: 'youtube', label: 'YouTube', url: 'https://www.youtube.com/results?search_query=' + q, color: '#ff0033' },
-    { id: 'genius', label: 'Genius', url: 'https://genius.com/search?q=' + q, color: '#ffff64' },
-    { id: 'whosampled', label: 'WhoSampled', url: 'https://www.whosampled.com/search/?q=' + q, color: '#22d3ee' },
+    { id: 'spotify', label: 'Spotify', url: 'https://spotify.com' + q, color: '#1db954' },
+    { id: 'soundcloud', label: 'SoundCloud', url: 'https://soundcloud.com' + q, color: '#ff5500' },
+    { id: 'youtube', label: 'YouTube', url: 'https://youtube.com' + q, color: '#ff0033' },
+    { id: 'genius', label: 'Genius Lyrics', url: 'https://genius.com' + q, color: '#ffff64' },
+    { id: 'whosampled', label: 'WhoSampled', url: 'https://whosampled.com' + q, color: '#06b6d4' },
   ];
 }

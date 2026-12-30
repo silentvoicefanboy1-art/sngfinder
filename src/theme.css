@@ -1,0 +1,129 @@
+/* SpotVibe PRIME — #020204 pitch-obsidian base, #0B0B10 frosted glass panels,
+   live theme switcher between Spotify Green, Pluggnb Violet, SoundCloud Orange
+   and Cyber Cyan. */
+
+:root {
+  --brand: #1db954;
+  --brand-2: #22d3ee;
+  --brand-3: #8b5cf6;
+}
+
+:root[data-theme='green'] {
+  --brand: #1db954;
+  --brand-2: #22d3ee;
+  --brand-3: #8b5cf6;
+}
+
+:root[data-theme='violet'] {
+  --brand: #a855f7;
+  --brand-2: #f0abfc;
+  --brand-3: #6366f1;
+}
+
+:root[data-theme='orange'] {
+  --brand: #ff5500;
+  --brand-2: #fbbf24;
+  --brand-3: #ef4444;
+}
+
+:root[data-theme='cyan'] {
+  --brand: #06b6d4;
+  --brand-2: #818cf8;
+  --brand-3: #22d3ee;
+}
+
+/* PRIME frosted glass panel tone (#0B0B10) */
+.glass {
+  background: color-mix(in srgb, #0b0b10 84%, transparent);
+  border-color: rgb(255 255 255 / 0.07);
+}
+
+.glass-strong {
+  background: rgb(11 11 16 / 0.95);
+}
+
+/* Themed brand gradient text + glow */
+.grad-text {
+  background: linear-gradient(92deg, var(--brand) 0%, var(--brand-2) 45%, var(--brand-3) 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.prime-grad {
+  background: linear-gradient(95deg, var(--brand) 0%, var(--brand-3) 100%);
+}
+
+.prime-btn {
+  background: linear-gradient(95deg, var(--brand) 0%, var(--brand-3) 100%);
+  color: #05050a;
+  box-shadow: 0 0 22px -8px var(--brand);
+}
+
+.prime-chip {
+  border-color: color-mix(in srgb, var(--brand) 55%, transparent);
+  background: color-mix(in srgb, var(--brand) 18%, transparent);
+  color: #fff;
+}
+
+.prime-accent {
+  color: var(--brand);
+}
+
+.prime-glow {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--brand) 45%, transparent),
+    0 0 34px -10px var(--brand);
+}
+
+.prime-range {
+  accent-color: var(--brand);
+}
+
+.prime-drawer {
+  background: color-mix(in srgb, #0b0b10 97%, transparent);
+  border: 1px solid color-mix(in srgb, var(--brand) 24%, transparent);
+  backdrop-filter: blur(26px) saturate(150%);
+  -webkit-backdrop-filter: blur(26px) saturate(150%);
+}
+
+/* Theme switcher swatch ring */
+.theme-swatch {
+  box-shadow: 0 0 0 2px #05050a, 0 0 0 4px transparent;
+}
+
+.theme-swatch[aria-pressed='true'] {
+  box-shadow: 0 0 0 2px #05050a, 0 0 0 4px var(--brand);
+}
+
+/* Vinyl spin for the interactive turntable cover */
+@keyframes prime-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.prime-spin {
+  animation: prime-spin 6s linear infinite;
+}
+
+.prime-spin.paused {
+  animation-play-state: paused;
+}
+
+/* Recording pulse */
+@keyframes prime-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.prime-rec-dot {
+  animation: prime-pulse 1s ease-in-out infinite;
+}
