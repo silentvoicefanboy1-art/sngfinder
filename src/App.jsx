@@ -1,1843 +1,1654 @@
+// SpotVibe Trackify: APEX OMNIVERSE — application shell.
+// 100% browser-side music workstation: dual-engine discovery (Zero-Login +
+// optional Spotify PKCE), strict manual playback (zero autoplay), Pro mastering
+// FX rack, triple view switcher, Studio Lab, Aura Theater, crate + exports.
+
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import TrackCard from './components/TrackCard.jsx';
+import FilterBar from './components/FilterBar.jsx';
+import PlayerBar from './components/PlayerBar.jsx';
+import SwipeDeck from './components/SwipeDeck.jsx';
+import DjDecks from './components/DjDecks.jsx';
+import StudioLab from './components/StudioLab.jsx';
+import CrateDrawer from './components/CrateDrawer.jsx';
+import AuraTheater from './components/Visualizer.jsx';
+import HelpHud from './components/HelpHud.jsx';
+import { Badge, Btn, Icon, Pill, clamp, cx } from './components/ui.jsx';
+import engine, { DEFAULT_FX } from './lib/audioEngine.js';
+import { THEMES } from './lib/themes.js';
 import {
-  SOUND_PROFILES,
-  RARITY_OPTIONS,
-  ERA_OPTIONS,
-  VIBE_PRESETS,
-  ROULETTE_SEEDS,
-  searchVibes,
-  searchMixtape,
-  MIXTAPE_SCENARIOS,
-  applyFilters,
-  platformLinks,
-} from './lib/itunes.js';
-import engine, { SPEED_MODES, CHOP_KEYS } from './lib/audioEngine.js';
-import { extractPalette, applyAuraVars } from './lib/colors.js';
-import {
-  loadVibes,
-  saveVibes,
   loadCrates,
   saveCrates,
   loadActiveCrateId,
   saveActiveCrateId,
+  loadLiked,
+  saveLiked,
   loadSkipped,
-  addSkipped,
-  clearSkipped,
+  saveSkipped,
+  loadSavedSearches,
+  saveSavedSearches,
+  loadSpotify,
+  saveSpotify,
   uid,
 } from './lib/storage.js';
-import { Pill, Label, Skeletons, Toast } from './components/ui.jsx';
-import SongCard from './components/SongCard.jsx';
-import { AuraCanvas } from './components/Visualizer.jsx';
-import { PrimeCanvas, PrimeTheater } from './components/AuraPrime.jsx';
-import StudioDock from './components/StudioDock.jsx';
-import { THEMES, loadTheme, applyTheme, decodeMix, downloadBlob } from './lib/prime.js';
-import { createSynth, createMasterCapture } from './lib/primeStudio.js';
-import PlayerBar from './components/PlayerBar.jsx';
-import BeatLab from './components/BeatLab.jsx';
-import DjStudio from './components/DjStudio.jsx';
-import SwipeDeck from './components/SwipeDeck.jsx';
-import CratesVault from './components/CratesVault.jsx';
+import {
+  APP_NAME,
+  discoverTracks,
+  applyFilters,
+  buildVibeArc,
+  tracklistText,
+  createSpotifyPlaylist,
+  keyFor,
+} from './lib/catalog.js';
+import {
+  buildAuthorizeUrl,
+  exchangeCode,
+  refreshAccessToken,
+  api,
+  clearAuthQuery,
+} from './lib/spotifyAuth.js';
+import {
+  decodeMix,
+  buildMixUrl,
+  exportStudioBackup,
+  readStudioBackup,
+  renderCratePoster,
+  downloadBlob,
+  copyText,
+} from './lib/exporters.js';
 
-const EMPTY_DECK = { track: null, playing: false, time: 0, duration: 30, speed: 1, volume: 0.9 };
-const DEFAULT_FX = {
-  focus: 'full',
-  spatial: false,
-  tape: false,
-  speed: 'normal',
-  subBass: 0,
-  eq: [0, 0, 0, 0, 0],
-  volume: 0.9,
-  customRate: 1,
-  sidechain: false,
+/* --------------------------------------------------------------- helpers */
+
+const THEME_KEY = 'svt2:theme';
+const CHOP_KEYS = ['Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I'];
+const SYNTH_KEYS = new Set(['z', 'x', 'c', 'v', 'b', 'n', 'm', 'q', 'w', 'e', 'r', 't', 'y']);
+const DEFAULT_FILTERS = {
+  artistMix: 'other',
+  rarity: 'all',
+  era: 'all',
+  keyMatch: false,
+  excludeIds: [],
 };
 
-const MIXTAPE_MOODS = [
-  'late night cruise windows down',
-  'hazy pluggnb love confession',
-  '3am dark melodic trap ride',
-  'rainy sunday indie chill',
-  'soulful 90s sample flips',
-  'lo-fi study beats with vinyl dust',
-];
-const HOUSE_PALETTE = ['#1db954', '#8b5cf6', '#22d3ee'];
+function loadThemeId() {
+  try {
+    return localStorage.getItem(THEME_KEY) || 'green';
+  } catch (err) {
+    return 'green';
+  }
+}
 
-const VIEWS = [
-  { id: 'grid', label: '▦ Explorer Grid' },
-  { id: 'swipe', label: '🃏 Rapid Swipe' },
-  { id: 'dj', label: '🎧 DJ Mashup' },
-];
+function applyThemeId(id) {
+  try {
+    document.documentElement.setAttribute('data-theme', id);
+    localStorage.setItem(THEME_KEY, id);
+  } catch (err) {}
+}
+
+function guessArtist(seed) {
+  const parts = String(seed || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (parts.length <= 1) return parts[0] || '';
+  return parts.slice(-2).join(' ');
+}
+
+const needsProxy = (url) => /mzstatic|apple\.com|itunes\.apple/i.test(String(url || ''));
+
+const safeFile = (name) =>
+  String(name || 'crate')
+    .replace(/[^a-z0-9]+/gi, '-')
+    .replace(/^-+|-+$/g, '')
+    .toLowerCase() || 'crate';
+
+/* ------------------------------------------------------------------ App */
 
 export default function App() {
-  // ---------- persisted vault ----------
-  const [crates, setCrates] = useState(() => loadCrates());
-  const [activeCrateId, setActiveCrateId] = useState(() => loadActiveCrateId());
-  const [vibes, setVibes] = useState(() => loadVibes());
-  const [skipped, setSkipped] = useState(() => loadSkipped());
+  /* ------------------------------------------------------------- theme */
+  const [theme, setTheme] = useState(loadThemeId);
+  const themeObj = useMemo(() => THEMES.find((t) => t.id === theme) || THEMES[0], [theme]);
 
-  // ---------- discovery ----------
-  const [seedA, setSeedA] = useState(VIBE_PRESETS[0].a);
-  const [seedB, setSeedB] = useState('');
-  const [blender, setBlender] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [errorMsg, setErrorMsg] = useState('');
-  const [tracks, setTracks] = useState([]);
-  const [streams, setStreams] = useState([]);
-  const [searchedTerm, setSearchedTerm] = useState('');
-  const [profile, setProfile] = useState('all');
-  const [rarity, setRarity] = useState('all');
-  const [era, setEra] = useState('all');
-  const [view, setView] = useState('grid');
-  const [searchCount, setSearchCount] = useState(0);
-  const [keyFilter, setKeyFilter] = useState('all');
-  const [mixtapeMode, setMixtapeMode] = useState(false);
-
-  // ---------- PRIME studio ----------
-  const [theme, setTheme] = useState(() => loadTheme());
-  const [dockTab, setDockTab] = useState(null);
-  const [recAudio, setRecAudio] = useState(false);
-  const [recVideo, setRecVideo] = useState(false);
-  const [dragOver, setDragOver] = useState(false);
-
-  // ---------- player ----------
-  const [nowPlaying, setNowPlaying] = useState(null);
-  const [playing, setPlaying] = useState(false);
-  const [time, setTime] = useState(0);
-  const [duration, setDuration] = useState(30);
-  const [fx, setFx] = useState(DEFAULT_FX);
-  const [loopA, setLoopA] = useState(null);
-  const [loopB, setLoopB] = useState(null);
-  const [loopActive, setLoopActive] = useState(false);
-  const [chopOn, setChopOn] = useState(false);
-  const [beatOpen, setBeatOpen] = useState(false);
-  const [vaultOpen, setVaultOpen] = useState(false);
-  const [theater, setTheater] = useState(false);
-  const [digTrack, setDigTrack] = useState(null);
-  const [palette, setPalette] = useState(HOUSE_PALETTE);
-  const [toast, setToast] = useState('');
-
-  // ---------- dual decks ----------
-  const [deckA, setDeckA] = useState(EMPTY_DECK);
-  const [deckB, setDeckB] = useState(EMPTY_DECK);
-  const [crossfader, setCrossfader] = useState(0.5);
-  const [autoDj, setAutoDj] = useState(false);
-  const [activeDeck, setActiveDeck] = useState('A');
-
-  // ---------- refs ----------
-  const mainAudioRef = useRef(null);
-  const synthRef = useRef(null);
-  const captureRef = useRef(null);
-  const videoCanvasRef = useRef(null);
-  const recAudioRef = useRef(false);
-  const recVideoRef = useRef(false);
-  const deckARef = useRef(null);
-  const deckBRef = useRef(null);
-  const fxRef = useRef(fx);
-  const loopRef = useRef({ a: null, b: null, active: false });
-  const nowPlayingRef = useRef(null);
-  const filteredRef = useRef([]);
-  const skippedRef = useRef(skipped);
-  const xfRef = useRef(crossfader);
-  const decksRef = useRef({ A: deckA, B: deckB });
-  const activeDeckRef = useRef(activeDeck);
-  const transitioningRef = useRef(false);
-  const toastTimer = useRef(0);
-
-  const showToast = useCallback((msg) => {
-    setToast(msg);
-    clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => setToast(''), 2400);
-  }, []);
-
-  // ---------- ref sync ----------
   useEffect(() => {
-    fxRef.current = fx;
-  }, [fx]);
-  useEffect(() => {
-    loopRef.current = { a: loopA, b: loopB, active: loopActive };
-  }, [loopA, loopB, loopActive]);
-  useEffect(() => {
-    nowPlayingRef.current = nowPlaying;
-  }, [nowPlaying]);
-  useEffect(() => {
-    decksRef.current = { A: deckA, B: deckB };
-  }, [deckA, deckB]);
-  useEffect(() => {
-    activeDeckRef.current = activeDeck;
-  }, [activeDeck]);
-  useEffect(() => {
-    skippedRef.current = skipped;
-  }, [skipped]);
-
-  // ---------- persistence ----------
-  useEffect(() => {
-    saveVibes(vibes);
-  }, [vibes]);
-  useEffect(() => {
-    applyTheme(theme);
+    applyThemeId(theme);
   }, [theme]);
 
-  // Import a shared #mix= mixtape link on first load.
-  useEffect(() => {
+  const pickTheme = useCallback((id) => {
+    if (THEMES.some((t) => t.id === id)) setTheme(id);
+  }, []);
+
+  /* ------------------------------------------------------------- toast */
+  const [toastMsg, setToastMsg] = useState('');
+  const toastTimer = useRef(null);
+  const toast = useCallback((m) => {
+    const msg = String(m || '');
+    setToastMsg(msg);
     try {
-      const mix = decodeMix(window.location.hash);
-      if (mix && Array.isArray(mix.tracks) && mix.tracks.length) {
-        const id = uid('crate');
-        setCrates((prev) => [...prev, { id, name: mix.name || 'Shared Mixtape', createdAt: Date.now(), tracks: mix.tracks }]);
-        setActiveCrateId(id);
-        showToast(`🔗 Loaded shared mixtape "${mix.name || 'Shared Mixtape'}" (${mix.tracks.length} cuts)`);
-      }
+      clearTimeout(toastTimer.current);
     } catch (err) {}
-  }, [showToast]);
+    toastTimer.current = setTimeout(() => setToastMsg(''), 3600);
+  }, []);
+  useEffect(
+    () => () => {
+      try {
+        clearTimeout(toastTimer.current);
+      } catch (err) {}
+    },
+    []
+  );
+
+  /* ----------------------------------------------------------- Spotify */
+  const [auth, setAuth] = useState(() => loadSpotify());
+  const authRef = useRef(auth);
+  authRef.current = auth;
+  const [profile, setProfile] = useState(null);
+  const [connectOpen, setConnectOpen] = useState(false);
+  const [clientIdInput, setClientIdInput] = useState(() => loadSpotify().clientId || '');
+
+  const handleExpired = useCallback(() => {
+    const next = { ...loadSpotify(), token: '', expiresAt: 0 };
+    saveSpotify(next);
+    setAuth((a) => ({ ...a, token: '', expiresAt: 0 }));
+    setProfile(null);
+    toast('Spotify session expired — switched to Zero-Login mode.');
+  }, [toast]);
+
+  // PKCE callback (?code=) on load.
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const err = params.get('error');
+        const code = params.get('code');
+        if (err) {
+          clearAuthQuery();
+          setNote('Spotify login was cancelled — Zero-Login mode works as usual.');
+          return;
+        }
+        if (!code) return;
+        try {
+          const tok = await exchangeCode(code);
+          const next = { ...loadSpotify(), ...tok };
+          saveSpotify(next);
+          if (alive) {
+            setAuth(next);
+            setNote('Spotify connected — direct Spotify discovery + playlist export unlocked.');
+          }
+          clearAuthQuery();
+        } catch (e) {
+          clearAuthQuery();
+          if (alive) setNote('Spotify connection failed — continuing in Zero-Login mode.');
+        }
+      } catch (e) {}
+    })();
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  // Token refresh + profile.
+  useEffect(() => {
+    let alive = true;
+    if (!auth.token) {
+      setProfile(null);
+      return undefined;
+    }
+    (async () => {
+      try {
+        let token = auth.token;
+        if (auth.expiresAt && auth.expiresAt < Date.now() + 60000 && auth.refresh && auth.clientId) {
+          const tok = await refreshAccessToken(auth.clientId, auth.refresh);
+          const next = { ...loadSpotify(), ...tok };
+          saveSpotify(next);
+          if (alive) setAuth(next);
+          token = tok.token;
+        }
+        const me = await api.me(token);
+        if (alive) setProfile(me);
+      } catch (err) {
+        if (err && err.status === 401) handleExpired();
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [auth.token]);
+
+  const startConnect = useCallback(async () => {
+    const id = String(clientIdInput || '').trim();
+    if (!id) {
+      toast('Paste your Spotify Client ID first — no client secret is ever needed.');
+      return;
+    }
+    try {
+      saveSpotify({ clientId: id });
+      setAuth((a) => ({ ...a, clientId: id }));
+      const url = await buildAuthorizeUrl(id);
+      window.location.href = url;
+    } catch (err) {
+      toast('Could not start Spotify login — double-check the Client ID.');
+    }
+  }, [clientIdInput, toast]);
+
+  const disconnect = useCallback(() => {
+    const next = { ...loadSpotify(), token: '', refresh: '', expiresAt: 0 };
+    saveSpotify(next);
+    setAuth(next);
+    setProfile(null);
+    toast('Disconnected — Zero-Login mode active.');
+  }, [toast]);
+
+  /* ------------------------------------------------------------ search */
+  const [seed1, setSeed1] = useState('');
+  const [seed2, setSeed2] = useState('');
+  const [seed3, setSeed3] = useState('');
+  const [blend, setBlend] = useState(false);
+  const [playlistUrl, setPlaylistUrl] = useState('');
+  const [typing, setTyping] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [raw, setRaw] = useState([]);
+  const [note, setNote] = useState('');
+  const [modeLabel, setModeLabel] = useState('');
+  const [seedArtist, setSeedArtist] = useState('');
+  const [refCamelot, setRefCamelot] = useState('');
+
+  const filters = useState(DEFAULT_FILTERS)[0];
+  const [filterState, setFilters] = useState(DEFAULT_FILTERS);
+  void filters;
+
+  const runSearch = useCallback(
+    async ({ seeds, playlistUrl: pl }) => {
+      const clean = (seeds || [])
+        .map((s) => String(s || '').trim())
+        .filter(Boolean)
+        .slice(0, 3);
+      const playlist = String(pl || '').trim();
+      if (!clean.length && !playlist) {
+        setNote('Type a song or artist (or paste a Spotify playlist link) to start digging.');
+        return;
+      }
+      setLoading(true);
+      setNote('');
+      setSeedArtist(clean[0] ? guessArtist(clean[0]) : '');
+      setRefCamelot(clean[0] ? keyFor(clean[0]).camelot : '');
+      try {
+        let res;
+        const token = authRef.current.token || null;
+        try {
+          res = await discoverTracks({
+            seeds: clean,
+            playlistUrl: playlist,
+            token,
+            userQuery: clean.join(' '),
+          });
+        } catch (err) {
+          if (err && err.expired) {
+            handleExpired();
+            res = await discoverTracks({
+              seeds: clean,
+              playlistUrl: playlist,
+              token: null,
+              userQuery: clean.join(' '),
+            });
+          } else {
+            throw err;
+          }
+        }
+        if (!res || res.mode === 'none' || !(res.tracks || []).length) {
+          setRaw([]);
+          setModeLabel((res && res.label) || '');
+          setNote((res && res.note) || 'No vocal matches found — try another seed song.');
+        } else {
+          setRaw(res.tracks || []);
+          setModeLabel(res.label || '');
+          setNote(res.note || '');
+        }
+      } catch (err) {
+        setRaw([]);
+        setNote('Discovery hit a snag — press Search again, or try a simpler seed.');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [handleExpired]
+  );
+
+  const doSearch = useCallback(() => {
+    const seeds = blend ? [seed1, seed2, seed3] : [seed1];
+    runSearch({ seeds, playlistUrl });
+  }, [blend, seed1, seed2, seed3, playlistUrl, runSearch]);
+
+  const onSearchKey = (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      doSearch();
+    }
+  };
+
+  const moreLikeThis = useCallback(
+    (track) => {
+      if (!track) return;
+      const seed = `${track.title} ${track.artist}`.trim();
+      setBlend(false);
+      setSeed1(seed);
+      setSeed2('');
+      setSeed3('');
+      runSearch({ seeds: [seed], playlistUrl: '' });
+      try {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      } catch (err) {}
+    },
+    [runSearch]
+  );
+
+  /* ------------------------------------------------- collections + state */
+  const [liked, setLiked] = useState(() => loadLiked());
+  const likedRef = useRef(liked);
+  likedRef.current = liked;
+  const [skipped, setSkipped] = useState(() => loadSkipped());
+  const [savedSearches, setSavedSearches] = useState(() => loadSavedSearches());
+  const [crates, setCrates] = useState(() => {
+    const list = loadCrates();
+    return Array.isArray(list) && list.length
+      ? list
+      : [{ id: 'crate-main', name: 'My Crate', createdAt: Date.now(), tracks: [] }];
+  });
+  const [activeCrateId, setActiveCrateId] = useState(() => loadActiveCrateId() || 'crate-main');
+  const [activeVibe, setActiveVibe] = useState('');
+
   useEffect(() => {
     saveCrates(crates);
   }, [crates]);
   useEffect(() => {
     saveActiveCrateId(activeCrateId);
   }, [activeCrateId]);
-
   useEffect(() => {
-    return () => clearTimeout(toastTimer.current);
-  }, []);
+    saveLiked(liked);
+  }, [liked]);
+  useEffect(() => {
+    saveSkipped(skipped);
+  }, [skipped]);
+  useEffect(() => {
+    saveSavedSearches(savedSearches);
+  }, [savedSearches]);
 
-  // ---------- crate helpers ----------
-  const activeCrate = useMemo(
-    () => crates.find((c) => c.id === activeCrateId) || crates[0],
-    [crates, activeCrateId]
-  );
-  const activeCrateName = activeCrate ? activeCrate.name : 'Crate';
-  const activeCrateTrackIds = useMemo(
-    () => new Set(((activeCrate && activeCrate.tracks) || []).map((t) => t.id)),
-    [activeCrate]
-  );
-  const isInCrate = useCallback((id) => activeCrateTrackIds.has(id), [activeCrateTrackIds]);
+  const activeCrate = useMemo(() => {
+    const found = crates.find((c) => c.id === activeCrateId);
+    return found || crates[0] || { id: 'crate-main', name: 'My Crate', tracks: [] };
+  }, [crates, activeCrateId]);
+  const crateTracks = activeCrate.tracks || [];
 
-  const toggleInCrate = useCallback(
+  const likedIds = useMemo(() => new Set(liked.map((t) => t.id)), [liked]);
+  const crateIds = useMemo(() => new Set(crateTracks.map((t) => t.id)), [crateTracks]);
+  const skippedSet = useMemo(() => new Set((skipped || []).map(String)), [skipped]);
+
+  const addToCrate = useCallback(
     (track) => {
-      if (!track || !activeCrate) return;
-      const has = activeCrateTrackIds.has(track.id);
-      const crateId = activeCrate.id;
-      setCrates((prev) =>
-        prev.map((c) => {
-          if (c.id !== crateId) return c;
-          if (has) return { ...c, tracks: c.tracks.filter((t) => t.id !== track.id) };
-          return { ...c, tracks: [track, ...c.tracks] };
+      if (!track) return;
+      const targetId = activeCrate.id;
+      setCrates((list) =>
+        list.map((c) => {
+          if (c.id !== targetId) return c;
+          if ((c.tracks || []).some((t) => t.id === track.id)) return c;
+          return { ...c, tracks: [...(c.tracks || []), track] };
         })
       );
-      showToast(has ? `Removed from ${activeCrate.name}` : `💾 Saved to ${activeCrate.name}`);
+      toast(`Added “${track.title}” to ${activeCrate.name}.`);
     },
-    [activeCrate, activeCrateTrackIds, showToast]
+    [activeCrate, toast]
   );
 
+  const toggleLike = useCallback(
+    async (track) => {
+      if (!track) return;
+      const wasLiked = likedRef.current.some((t) => t.id === track.id);
+      setLiked((list) =>
+        wasLiked ? list.filter((t) => t.id !== track.id) : [...list, track]
+      );
+      const token = authRef.current.token;
+      if (token && track.spotifyId) {
+        try {
+          await api.saveTracks(token, [track.spotifyId], !wasLiked);
+          toast(wasLiked ? 'Removed from Spotify Liked Songs.' : 'Saved to Spotify Liked Songs.');
+        } catch (err) {
+          if (err && err.status === 401) handleExpired();
+        }
+        return;
+      }
+      toast(wasLiked ? 'Removed from Liked Songs.' : 'Saved to ♥ Liked Songs.');
+    },
+    [handleExpired, toast]
+  );
+
+  /* ------------------------------------------------------------- views */
+  const [view, setView] = useState('grid');
+  const viewRef = useRef(view);
+  viewRef.current = view;
+
+  const baseTracks = useMemo(
+    () => applyFilters(raw, filterState, seedArtist, refCamelot),
+    [raw, filterState, seedArtist, refCamelot]
+  );
+  const swipeTracks = useMemo(
+    () => baseTracks.filter((t) => !skippedSet.has(t.id)),
+    [baseTracks, skippedSet]
+  );
+  const visibleRef = useRef([]);
+  visibleRef.current = view === 'swipe' ? swipeTracks : baseTracks;
+
+  /* ------------------------------------------------------------ panels */
+  const [studioOpen, setStudioOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [theaterOpen, setTheaterOpen] = useState(false);
+  const [stepBpm, setStepBpm] = useState(92);
+
+  /* ---------------------------------------------------------- playback */
+  const audioRef = useRef(null);
+  const [current, setCurrent] = useState(null);
+  const currentRef = useRef(null);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [fx, setFx] = useState({ ...DEFAULT_FX });
+  const fxRef = useRef(fx);
+  const [fxOpen, setFxOpen] = useState(false);
+  const [autoNext, setAutoNext] = useState(false);
+  const autoNextRef = useRef(false);
+  const [loopA, setLoopA] = useState(null);
+  const [loopB, setLoopB] = useState(null);
+  const [loopOn, setLoopOn] = useState(false);
+  const loopRef = useRef({ on: false, a: null, b: null });
+  const [chopOn, setChopOn] = useState(false);
+  const [chopPad, setChopPad] = useState(-1);
+  const chopTimer = useRef(null);
+  const engineReadyRef = useRef(false);
+  const proxiedRef = useRef(false);
+  const triedDirectRef = useRef(false);
+
+  useEffect(() => {
+    autoNextRef.current = autoNext;
+  }, [autoNext]);
+  useEffect(() => {
+    loopRef.current = { on: loopOn, a: loopA, b: loopB };
+  }, [loopOn, loopA, loopB]);
+
+  useEffect(() => {
+    fxRef.current = fx;
+    try {
+      engine.applyFx(fx);
+    } catch (err) {}
+    const el = audioRef.current;
+    if (el && engineReadyRef.current) {
+      try {
+        engine.applySpeedTo(el, fx.speed);
+      } catch (err) {}
+    }
+  }, [fx]);
+
+  const connectEngine = useCallback(() => {
+    const el = audioRef.current;
+    if (!el) return;
+    if (!engineReadyRef.current) {
+      engineReadyRef.current = true;
+      try {
+        engine.attachMain(el);
+      } catch (err) {}
+    }
+    try {
+      engine.applyFx(fxRef.current);
+    } catch (err) {}
+    try {
+      engine.applySpeedTo(el, fxRef.current.speed);
+    } catch (err) {}
+  }, []);
+
+  const playTrack = useCallback(
+    async (track) => {
+      if (!track) return;
+      const el = audioRef.current;
+      if (!el) return;
+
+      // Same track → manual play/pause toggle.
+      if (currentRef.current && currentRef.current.id === track.id) {
+        if (!el.paused) {
+          el.pause();
+          setIsPlaying(false);
+        } else {
+          connectEngine();
+          try {
+            await el.play();
+            setIsPlaying(true);
+          } catch (err) {
+            setIsPlaying(false);
+          }
+        }
+        return;
+      }
+
+      currentRef.current = track;
+      setCurrent(track);
+      setCurrentTime(0);
+      setLoopA(null);
+      setLoopB(null);
+      setLoopOn(false);
+
+      const p = String(track.preview || '');
+      if (!p) {
+        setIsPlaying(false);
+        setDuration((Number(track.durationMs) || 0) / 1000 || 0);
+        toast('No free preview for this track — toggle Spotify Embed or Open in Spotify.');
+        return;
+      }
+
+      connectEngine();
+      triedDirectRef.current = false;
+      const useProxy = needsProxy(p);
+      proxiedRef.current = useProxy;
+      el.src = useProxy ? `/api/audio?url=${encodeURIComponent(p)}` : p;
+      setDuration((Number(track.durationMs) || 0) / 1000 || 0);
+      try {
+        el.load();
+      } catch (err) {}
+      try {
+        engine.applySpeedTo(el, fxRef.current.speed);
+      } catch (err) {}
+      try {
+        await el.play();
+        setIsPlaying(true);
+      } catch (err) {
+        setIsPlaying(false);
+      }
+    },
+    [connectEngine, toast]
+  );
+
+  const togglePlay = useCallback(() => {
+    const el = audioRef.current;
+    if (!currentRef.current || !el) {
+      toast('Pick a track and press Play.');
+      return;
+    }
+    if (!el.src) {
+      playTrack(currentRef.current);
+      return;
+    }
+    if (!el.paused) {
+      el.pause();
+      setIsPlaying(false);
+      return;
+    }
+    connectEngine();
+    el.play()
+      .then(() => setIsPlaying(true))
+      .catch(() => setIsPlaying(false));
+  }, [connectEngine, playTrack, toast]);
+
+  const playAdjacent = useCallback(
+    (dir) => {
+      const list = visibleRef.current || [];
+      if (!list.length) return;
+      const idx = currentRef.current
+        ? list.findIndex((t) => t.id === currentRef.current.id)
+        : -1;
+      if (list.length === 1 && idx === 0) {
+        const el = audioRef.current;
+        if (el) {
+          try {
+            el.currentTime = 0;
+          } catch (err) {}
+          connectEngine();
+          el.play()
+            .then(() => setIsPlaying(true))
+            .catch(() => {});
+        }
+        return;
+      }
+      const nextIdx = idx < 0 ? 0 : (idx + dir + list.length) % list.length;
+      playTrack(list[nextIdx]);
+    },
+    [connectEngine, playTrack]
+  );
+
+  const onAudioError = () => {
+    const el = audioRef.current;
+    const tr = currentRef.current;
+    if (!el || !tr) return;
+    if (proxiedRef.current && !triedDirectRef.current && tr.preview) {
+      triedDirectRef.current = true;
+      proxiedRef.current = false;
+      el.src = tr.preview;
+      try {
+        engine.applySpeedTo(el, fxRef.current.speed);
+      } catch (err) {}
+      el.play()
+        .then(() => setIsPlaying(true))
+        .catch(() => setIsPlaying(false));
+      return;
+    }
+    setIsPlaying(false);
+  };
+
+  const onTimeUpdate = () => {
+    const el = audioRef.current;
+    if (!el) return;
+    const t = el.currentTime || 0;
+    setCurrentTime(t);
+    const lp = loopRef.current;
+    if (lp.on && lp.a != null && lp.b != null && lp.b - lp.a > 0.3 && t >= lp.b) {
+      try {
+        el.currentTime = lp.a;
+      } catch (err) {}
+    }
+  };
+
+  const onLoadedMetadata = () => {
+    const el = audioRef.current;
+    if (!el) return;
+    const d = Number(el.duration);
+    if (isFinite(d) && d > 0) setDuration(d);
+  };
+
+  const onEnded = () => {
+    setIsPlaying(false);
+    if (autoNextRef.current) playAdjacent(1);
+  };
+
+  const seekTo = useCallback((sec) => {
+    const el = audioRef.current;
+    if (!el) return;
+    const d = isFinite(el.duration) && el.duration > 0 ? el.duration : duration || 0;
+    const t = clamp(Number(sec) || 0, 0, d || 0);
+    try {
+      el.currentTime = t;
+    } catch (err) {}
+    setCurrentTime(t);
+  }, [duration]);
+
+  const seekBy = useCallback(
+    (delta) => {
+      const el = audioRef.current;
+      if (!el) return;
+      seekTo((el.currentTime || 0) + delta);
+    },
+    [seekTo]
+  );
+
+  const nudgeVolume = useCallback((delta) => {
+    setFx((f) => ({
+      ...f,
+      muted: false,
+      volume: clamp((Number(f.volume) || 0) + delta, 0, 1),
+    }));
+  }, []);
+
+  const toggleMute = useCallback(() => {
+    setFx((f) => ({ ...f, muted: !f.muted }));
+  }, []);
+
+  const onScratch = useCallback((dx) => {
+    const el = audioRef.current;
+    if (!el) return;
+    try {
+      engine.scratchBend(el, dx);
+    } catch (err) {}
+  }, []);
+
+  const onScratchEnd = useCallback(() => {
+    const el = audioRef.current;
+    if (!el) return;
+    try {
+      engine.restoreRate(el);
+      engine.applySpeedTo(el, fxRef.current.speed);
+    } catch (err) {}
+  }, []);
+
+  const toggleLoop = useCallback(() => {
+    if (loopOn) {
+      setLoopOn(false);
+      toast('Loop A/B off.');
+      return;
+    }
+    const el = audioRef.current;
+    if (loopA == null || loopB == null) {
+      const t = el ? el.currentTime || 0 : 0;
+      const d = el && isFinite(el.duration) && el.duration > 0 ? el.duration : duration || 30;
+      setLoopA(t);
+      setLoopB(Math.min(d, t + 15));
+      toast('Loop A/B armed — repeating this hook.');
+    } else {
+      toast('Loop A/B on.');
+    }
+    setLoopOn(true);
+  }, [loopOn, loopA, loopB, duration, toast]);
+
+  const onChopPad = useCallback(
+    (i) => {
+      const el = audioRef.current;
+      const d = el && isFinite(el.duration) && el.duration > 0 ? el.duration : duration || 30;
+      const seg = d / 8;
+      const target = clamp(seg * i, 0, Math.max(0, d - 0.05));
+      setChopPad(i);
+      try {
+        clearTimeout(chopTimer.current);
+      } catch (err) {}
+      chopTimer.current = setTimeout(() => setChopPad(-1), 420);
+      if (!currentRef.current || !el) return;
+      connectEngine();
+      try {
+        el.currentTime = target;
+      } catch (err) {}
+      try {
+        engine.applySpeedTo(el, fxRef.current.speed);
+      } catch (err) {}
+      el.play()
+        .then(() => setIsPlaying(true))
+        .catch(() => {});
+      setTimeout(() => {
+        const e2 = audioRef.current;
+        if (!e2 || !chopOn) return;
+        e2.pause();
+        setIsPlaying(false);
+      }, 360);
+    },
+    [chopOn, connectEngine, duration]
+  );
+
+  /* -------------------------------------------------------- recorders */
+  const [recording, setRecording] = useState(false);
+  const [videoRecOn, setVideoRecOn] = useState(false);
+  const [micOn, setMicOn] = useState(false);
+  const theaterCanvasRef = useRef(null);
+  const pendingVideoRef = useRef(false);
+
+  const toggleRecord = useCallback(async () => {
+    if (recording) {
+      const blob = await engine.stopAudioRec();
+      setRecording(false);
+      if (blob) {
+        downloadBlob(blob, `spotvibe-master-${Date.now()}.webm`);
+        toast('Master audio recording downloaded.');
+      } else {
+        toast('Recording was empty — nothing to save.');
+      }
+      return;
+    }
+    connectEngine();
+    const ok = engine.startAudioRec();
+    setRecording(!!ok);
+    toast(ok ? 'Recording master audio — press again to stop.' : 'Audio recording is unavailable in this browser.');
+  }, [recording, connectEngine, toast]);
+
+  const registerCanvas = useCallback(
+    (c) => {
+      theaterCanvasRef.current = c;
+      if (c && pendingVideoRef.current) {
+        pendingVideoRef.current = false;
+        try {
+          const ok = engine.startVideoRec(c);
+          setVideoRecOn(!!ok);
+          toast(ok ? 'Recording the Aura Theater visualizer…' : 'Video recording is unavailable in this browser.');
+        } catch (err) {
+          setVideoRecOn(false);
+        }
+      }
+    },
+    [toast]
+  );
+
+  const toggleVideoRec = useCallback(async () => {
+    if (videoRecOn) {
+      const blob = await engine.stopVideoRec();
+      setVideoRecOn(false);
+      if (blob) {
+        downloadBlob(blob, `spotvibe-visualizer-${Date.now()}.webm`);
+        toast('Visualizer video downloaded.');
+      } else {
+        toast('Video recording was empty — nothing to save.');
+      }
+      return;
+    }
+    connectEngine();
+    if (!theaterCanvasRef.current) {
+      pendingVideoRef.current = true;
+      setTheaterOpen(true);
+      return;
+    }
+    try {
+      const ok = engine.startVideoRec(theaterCanvasRef.current);
+      setVideoRecOn(!!ok);
+      toast(ok ? 'Recording the Aura Theater visualizer…' : 'Video recording is unavailable in this browser.');
+    } catch (err) {
+      setVideoRecOn(false);
+    }
+  }, [videoRecOn, connectEngine, toast]);
+
+  const toggleMic = useCallback(async () => {
+    if (micOn) {
+      try {
+        engine.stopMic();
+      } catch (err) {}
+      setMicOn(false);
+      toast('Vocal Booth closed.');
+      return;
+    }
+    try {
+      const ok = await engine.startMic();
+      setMicOn(!!ok);
+      toast(ok ? 'Vocal Booth live — mic through stereo reverb + delay.' : 'Microphone unavailable or permission denied.');
+    } catch (err) {
+      setMicOn(false);
+      toast('Microphone unavailable or permission denied.');
+    }
+  }, [micOn, toast]);
+
+  /* --------------------------------------------------- crate actions */
   const createCrate = useCallback(
     (name) => {
-      const id = uid('crate');
-      setCrates((prev) => [...prev, { id, name, createdAt: Date.now(), tracks: [] }]);
-      setActiveCrateId(id);
-      showToast(`New crate: ${name}`);
+      const nm = String(name || '').trim() || `Crate ${crates.length + 1}`;
+      const c = { id: uid('crate'), name: nm, createdAt: Date.now(), tracks: [] };
+      setCrates((list) => [...list, c]);
+      setActiveCrateId(c.id);
+      return `Crate “${nm}” created.`;
     },
-    [showToast]
+    [crates.length]
   );
 
   const deleteCrate = useCallback(
     (id) => {
-      setCrates((prev) => {
-        const next = prev.filter((c) => c.id !== id);
-        if (next.length) {
-          setActiveCrateId((cur) => (cur === id ? next[0].id : cur));
-        }
-        return next.length ? next : prev;
-      });
-      showToast('Crate deleted');
+      const next = crates.filter((c) => c.id !== id);
+      if (!next.length) {
+        const fb = { id: 'crate-main', name: 'My Crate', createdAt: Date.now(), tracks: [] };
+        setCrates([fb]);
+        setActiveCrateId(fb.id);
+        return;
+      }
+      setCrates(next);
+      if (id === activeCrateId) setActiveCrateId(next[0].id);
     },
-    [showToast]
+    [crates, activeCrateId]
   );
 
-  const clearCrate = useCallback(
-    (id) => {
-      setCrates((prev) => prev.map((c) => (c.id === id ? { ...c, tracks: [] } : c)));
-      showToast('Crate cleared');
+  const removeFromCrate = useCallback(
+    (track) => {
+      if (!track) return;
+      setCrates((list) =>
+        list.map((c) =>
+          c.id === activeCrate.id
+            ? { ...c, tracks: (c.tracks || []).filter((t) => t.id !== track.id) }
+            : c
+        )
+      );
     },
-    [showToast]
+    [activeCrate.id]
   );
 
-  const removeFromCrate = useCallback((crateId, trackId) => {
-    setCrates((prev) =>
-      prev.map((c) => (c.id === crateId ? { ...c, tracks: c.tracks.filter((t) => t.id !== trackId) } : c))
+  const clearCrate = useCallback(() => {
+    setCrates((list) =>
+      list.map((c) => (c.id === activeCrate.id ? { ...c, tracks: [] } : c))
     );
+  }, [activeCrate.id]);
+
+  const autoSequence = useCallback(() => {
+    const arc = buildVibeArc(crateTracks);
+    setCrates((list) =>
+      list.map((c) => (c.id === activeCrate.id ? { ...c, tracks: arc } : c))
+    );
+    return `Vibe Arc sequenced — chill opener → peak energy (${arc.length} tracks).`;
+  }, [activeCrate.id, crateTracks]);
+
+  const createPlaylist = useCallback(async () => {
+    const token = authRef.current.token;
+    if (!token) return 'Connect Spotify first to create a real playlist.';
+    if (!crateTracks.length) return 'Add tracks to your crate first.';
+    try {
+      const res = await createSpotifyPlaylist(
+        token,
+        `${activeCrate.name} — SpotVibe`,
+        crateTracks
+      );
+      return `Spotify playlist created — ${res.added} tracks${res.missed ? ` (${res.missed} unmatched)` : ''}.`;
+    } catch (err) {
+      if (err && (err.status === 401 || err.expired)) {
+        handleExpired();
+        return 'Spotify session expired — reconnect Spotify and try again.';
+      }
+      return 'Playlist creation failed — Spotify rejected the request.';
+    }
+  }, [activeCrate.name, crateTracks, handleExpired]);
+
+  const copyTracklist = useCallback(async () => {
+    if (!crateTracks.length) return 'Your crate is empty.';
+    const ok = await copyText(tracklistText(crateTracks));
+    return ok ? '' : 'Clipboard blocked — copy the tracklist manually.';
+  }, [crateTracks]);
+
+  const shareMix = useCallback(async () => {
+    if (!crateTracks.length) return 'Add tracks to your crate first.';
+    const url = buildMixUrl(activeCrate.name || 'SpotVibe Mixtape', crateTracks);
+    try {
+      window.history.replaceState({}, '', url);
+    } catch (err) {}
+    const ok = await copyText(url);
+    return ok ? 'Shareable mixtape link copied.' : 'Clipboard blocked — the link is in your address bar.';
+  }, [activeCrate.name, crateTracks]);
+
+  const exportJson = useCallback(() => {
+    const ok = exportStudioBackup({
+      crates,
+      liked,
+      skipped,
+      searches: savedSearches,
+      tracks: raw,
+      seed1,
+      seed2,
+      seed3,
+    });
+    return ok ? '' : 'Export blocked by the browser.';
+  }, [crates, liked, skipped, savedSearches, raw, seed1, seed2, seed3]);
+
+  const importFile = useCallback(async (file) => {
+    try {
+      const data = await readStudioBackup(file);
+      if (!data) return 'That file is not a SpotVibe studio backup.';
+      if (Array.isArray(data.crates) && data.crates.length) setCrates(data.crates);
+      if (Array.isArray(data.liked)) setLiked(data.liked);
+      if (Array.isArray(data.skipped)) setSkipped(data.skipped);
+      if (Array.isArray(data.searches)) setSavedSearches(data.searches);
+      const restored = (data.current && data.current.tracks) || data.tracks || [];
+      if (Array.isArray(restored) && restored.length) {
+        setRaw(restored);
+        setModeLabel('Backup Restore');
+        setNote('Studio backup imported — your previous search results are back.');
+      }
+      return 'Studio backup imported.';
+    } catch (err) {
+      return 'Import failed — invalid backup file.';
+    }
   }, []);
+
+  const makePoster = useCallback(async () => {
+    if (!crateTracks.length) return 'Your crate is empty.';
+    const blob = await renderCratePoster(activeCrate.name, crateTracks, themeObj);
+    if (!blob) return 'Poster render failed in this browser.';
+    const ok = downloadBlob(blob, `spotvibe-${safeFile(activeCrate.name)}-poster.png`);
+    return ok ? '' : 'Poster download blocked.';
+  }, [activeCrate.name, crateTracks, themeObj]);
+
+  /* ------------------------------------------- saved searches + vibes */
+  const saveSearch = useCallback(() => {
+    const label =
+      (seed1 || '').trim() ||
+      (playlistUrl || '').trim() ||
+      `Search ${savedSearches.length + 1}`;
+    const item = {
+      id: uid('s'),
+      label,
+      seed1,
+      seed2,
+      seed3,
+      filters: filterState,
+    };
+    setSavedSearches((list) => [item, ...list.filter((s) => s.label !== label)].slice(0, 20));
+    toast(`Saved search “${label}”.`);
+  }, [seed1, seed2, seed3, playlistUrl, filterState, savedSearches.length, toast]);
+
+  const handleVibe = useCallback(
+    (v) => {
+      if (!v) return;
+      const seeds = [v.seed1 || '', v.seed2 || '', v.seed3 || ''].filter(Boolean);
+      if (v.filters && typeof v.filters === 'object') {
+        setFilters((f) => ({ ...f, ...v.filters }));
+      }
+      setActiveVibe(v.label || '');
+      if (!seeds.length) return;
+      setSeed1(seeds[0] || '');
+      setSeed2(seeds[1] || '');
+      setSeed3(seeds[2] || '');
+      setBlend(seeds.length > 1);
+      setPlaylistUrl('');
+      runSearch({ seeds, playlistUrl: '' });
+    },
+    [runSearch]
+  );
+
+  /* --------------------------------------------------- swipe deck acts */
+  const onSkip = useCallback(
+    (track) => {
+      if (!track) return;
+      setSkipped((list) => (list.includes(track.id) ? list : [...list, track.id]));
+    },
+    []
+  );
 
   const resetSkipped = useCallback(() => {
-    const next = clearSkipped();
-    skippedRef.current = next;
-    setSkipped(next);
-    showToast('Skipped list cleared — those tracks can appear again');
-  }, [showToast]);
+    setSkipped([]);
+    toast('Skipped tracks restored.');
+  }, [toast]);
 
-  // ---------- discovery ----------
-  const skippedSet = useMemo(() => new Set(skipped.map(String)), [skipped]);
-
-  const filteredRaw = useMemo(
-    () => applyFilters(tracks, { profile, rarity, era, key: keyFilter }),
-    [tracks, profile, rarity, era, keyFilter]
-  );
-  const visibleTracks = useMemo(() => {
-    const list = filteredRaw.filter((t) => !skippedSet.has(t.id));
-    return mixtapeMode ? list.slice(0, 15) : list;
-  }, [filteredRaw, skippedSet, mixtapeMode]);
-  const allKeys = useMemo(
-    () => [...new Set(tracks.map((t) => t.camelot).filter((k) => k && k !== '—'))].slice(0, 12),
-    [tracks]
-  );
+  /* --------------------------------------------- hash mixtape on load */
   useEffect(() => {
-    filteredRef.current = visibleTracks;
-  }, [visibleTracks]);
-
-  const runSearch = useCallback(
-    async (aInput = '', bInput = '') => {
-      const a = String(aInput || '').trim();
-      const b = String(bInput || '').trim();
-      if (!a && !b) {
-        showToast('Type a vibe, artist or sound first');
-        return;
-      }
-      setLoading(true);
-      setErrorMsg('');
-      try {
-        const res = await searchVibes(a || b, b, skippedRef.current);
-        setTracks(res.tracks || []);
-        setStreams(res.streams || []);
-        setSearchedTerm(a + (b ? ' × ' + b : ''));
-        setSearchCount((n) => n + 1);
-        if (!res.tracks || res.tracks.length === 0) {
-          setErrorMsg(
-            'No playable 30s previews came back for that vibe. Try a different seed, or reset the skipped list in the Crate Vault.'
-          );
-        }
-      } catch (err) {
-        setErrorMsg('Discovery streams could not complete. Check your connection and hit Search again.');
-      } finally {
-        setLoading(false);
-      }
-    },
-    [showToast]
-  );
-
-  // First load: hydrate the grid with the house vibe.
-  useEffect(() => {
-    runSearch(VIBE_PRESETS[0].a, '');
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  const onSearchSubmit = (e) => {
-    e.preventDefault();
-    runSearch(seedA, blender ? seedB : '');
-  };
-
-  const roulette = () => {
-    const pool = ROULETTE_SEEDS.slice();
-    const i = Math.floor(Math.random() * pool.length);
-    const j = Math.floor(Math.random() * pool.length);
-    const a = pool[i];
-    const b = pool[j === i ? (j + 1) % pool.length : j];
-    const useBlend = Math.random() < 0.45;
-    setSeedA(a);
-    setSeedB(b);
-    setBlender(useBlend);
-    showToast(useBlend ? `🎲 Roulette: ${a} × ${b}` : `🎲 Roulette: ${a}`);
-    runSearch(a, useBlend ? b : '');
-  };
-
-  const saveVibe = () => {
-    const a = seedA.trim();
-    const b = blender ? seedB.trim() : '';
-    if (!a && !b) {
-      showToast('Nothing to save — type a seed first');
-      return;
-    }
-    const label = a + (b ? ' × ' + b : '');
-    if (vibes.some((v) => v.label.toLowerCase() === label.toLowerCase())) {
-      showToast('That vibe pill is already pinned');
-      return;
-    }
-    setVibes((prev) => [{ id: uid('vibe'), label, a, b }, ...prev].slice(0, 24));
-    showToast(`📌 Pinned "${label}" to Quick Vibe Pills`);
-  };
-
-  const removeVibe = (id) => {
-    setVibes((prev) => prev.filter((v) => v.id !== id));
-    showToast('Vibe pill removed');
-  };
-
-  const applyVibe = (a, b) => {
-    setSeedA(a);
-    setSeedB(b || '');
-    setBlender(Boolean(b));
-    setProfile('all');
-    setRarity('all');
-    setEra('all');
-    runSearch(a, b || '');
-  };
-
-  // ---------- player ----------
-  const playTrack = useCallback(
-    async (track) => {
-      if (!track || !track.preview) {
-        showToast('No preview available for this track');
-        return;
-      }
-      const el = mainAudioRef.current;
-      if (!el) return;
-      try {
-        engine.ensureCtx();
-        engine.attachMain(el);
-        const cur = nowPlayingRef.current;
-        if (cur && cur.id === track.id) {
-          if (el.paused) {
-            try {
-              await el.play();
-            } catch (err) {}
-          } else {
-            try {
-              el.pause();
-            } catch (err) {}
-          }
-          return;
-        }
-        nowPlayingRef.current = track;
-        setNowPlaying(track);
-        setTime(0);
-        const approx = track.durationMs ? Math.min(30, track.durationMs / 1000) : 30;
-        setDuration(approx > 1 ? approx : 30);
-        setLoopA(null);
-        setLoopB(null);
-        setLoopActive(false);
-
-        const ok = await engine.loadMain(track.preview);
-        if (!ok) {
-          showToast('Preview stream unavailable — try another cut');
-          return;
-        }
-        const mode = SPEED_MODES[fxRef.current.speed] || SPEED_MODES.normal;
-        try {
-          el.playbackRate = mode.rate;
-          if ('preservesPitch' in el) el.preservesPitch = false;
-          await el.play();
-        } catch (err) {}
-      } catch (err) {
-        showToast('Playback failed — try another track');
-      }
-    },
-    [showToast]
-  );
-
-  const togglePlay = useCallback(() => {
-    const el = mainAudioRef.current;
-    if (!el) return;
-    if (!nowPlayingRef.current) {
-      const first = filteredRef.current[0];
-      if (first) playTrack(first);
-      else showToast('Search a vibe first, then press play');
-      return;
-    }
     try {
-      engine.ensureCtx();
-      engine.attachMain(el);
-      if (el.paused) el.play().catch(() => {});
-      else el.pause();
-    } catch (err) {}
-  }, [playTrack, showToast]);
-
-  const stepTrack = useCallback(
-    (dir) => {
-      const list = filteredRef.current;
-      if (!list.length) return;
-      const cur = nowPlayingRef.current;
-      const idx = cur ? list.findIndex((t) => t.id === cur.id) : -1;
-      let nextIdx;
-      if (idx === -1) nextIdx = dir > 0 ? 0 : list.length - 1;
-      else nextIdx = (idx + dir + list.length) % list.length;
-      playTrack(list[nextIdx]);
-    },
-    [playTrack]
-  );
-
-  const seek = useCallback((t) => {
-    const el = mainAudioRef.current;
-    if (!el) return;
-    try {
-      const dur = isFinite(el.duration) && el.duration > 0 ? el.duration : 30;
-      el.currentTime = Math.max(0, Math.min(dur - 0.05, t));
-      setTime(el.currentTime);
+      const h = window.location.hash || '';
+      if (!h.startsWith('#mix=')) return;
+      const mix = decodeMix(h);
+      if (mix && mix.tracks && mix.tracks.length) {
+        setRaw(mix.tracks);
+        setModeLabel(`Shared Mixtape · ${mix.name}`);
+        setNote(`Loaded shared mixtape “${mix.name}” (${mix.tracks.length} tracks). Nothing autoplays — press Play.`);
+      }
     } catch (err) {}
   }, []);
 
-  // Main audio element events (loop enforcement lives here).
-  useEffect(() => {
-    const el = mainAudioRef.current;
-    if (!el) return undefined;
-    const onTime = () => {
-      try {
-        const l = loopRef.current;
-        if (l.active && l.a != null && l.b != null && l.b > l.a + 0.15 && el.currentTime >= l.b) {
-          el.currentTime = l.a;
-        }
-      } catch (err) {}
-      setTime(el.currentTime || 0);
-    };
-    const onMeta = () => {
-      setDuration(isFinite(el.duration) && el.duration > 0 ? el.duration : 30);
-    };
-    const onPlay = () => setPlaying(true);
-    const onPause = () => setPlaying(false);
-    const onEnded = () => {
-      setPlaying(false);
-      const list = filteredRef.current;
-      if (list.length > 1) stepTrack(1);
-    };
-    el.addEventListener('timeupdate', onTime);
-    el.addEventListener('loadedmetadata', onMeta);
-    el.addEventListener('durationchange', onMeta);
-    el.addEventListener('play', onPlay);
-    el.addEventListener('pause', onPause);
-    el.addEventListener('ended', onEnded);
-    return () => {
-      el.removeEventListener('timeupdate', onTime);
-      el.removeEventListener('loadedmetadata', onMeta);
-      el.removeEventListener('durationchange', onMeta);
-      el.removeEventListener('play', onPlay);
-      el.removeEventListener('pause', onPause);
-      el.removeEventListener('ended', onEnded);
-    };
-  }, [stepTrack]);
-
-  // Album color sync.
-  useEffect(() => {
-    let cancelled = false;
-    const art = nowPlaying && nowPlaying.art;
-    if (!art) return () => {};
-    extractPalette(art)
-      .then((p) => {
-        if (!cancelled && Array.isArray(p) && p.length) {
-          setPalette(p);
-          applyAuraVars(p);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [nowPlaying]);
-
-  // FX handler — pushes straight into the live Web Audio graph.
-  const onFx = useCallback((patch) => {
-    setFx((prev) => {
-      const next = { ...prev, ...patch };
-      try {
-        if ('focus' in patch) engine.applyFocus(next.focus);
-        if ('spatial' in patch) engine.applySpatial(next.spatial);
-        if ('tape' in patch) engine.applyTape(next.tape);
-        if ('speed' in patch) {
-          engine.applySpeed(next.speed, true);
-          const el = mainAudioRef.current;
-          if (el) {
-            const mode = next.speed === 'custom'
-              ? { rate: next.customRate || 1 }
-              : (SPEED_MODES[next.speed] || SPEED_MODES.normal);
-            el.playbackRate = mode.rate;
-            if ('preservesPitch' in el) el.preservesPitch = false;
-          }
-        }
-        if ('subBass' in patch) engine.applySubBass(next.subBass);
-        if ('eq' in patch && Array.isArray(patch.eq)) {
-          patch.eq.forEach((v, i) => engine.applyEq(i, v));
-        }
-        if ('volume' in patch) engine.applyVolume(next.volume);
-        if ('customRate' in patch) {
-          engine.setCustomRate(next.customRate);
-          const el = mainAudioRef.current;
-          if (el) {
-            el.playbackRate = next.customRate;
-            if ('preservesPitch' in el) el.preservesPitch = false;
-          }
-        }
-        if ('sidechain' in patch) engine.setSidechain(next.sidechain);
-      } catch (err) {}
-      return next;
-    });
-  }, []);
-
-  // Loop + chop.
-  const setLoopAatCurrent = useCallback(() => {
-    const el = mainAudioRef.current;
-    if (!el || !nowPlayingRef.current) return;
-    const t = Math.round((el.currentTime || 0) * 100) / 100;
-    setLoopA(t);
-    if (loopB != null && loopB <= t + 0.15) {
-      setLoopB(null);
-      showToast(`Loop A set at ${t.toFixed(2)}s — pick a later B point`);
-    } else {
-      showToast(`Loop A set at ${t.toFixed(2)}s`);
-    }
-  }, [loopB, showToast]);
-
-  const setLoopBatCurrent = useCallback(() => {
-    const el = mainAudioRef.current;
-    if (!el || !nowPlayingRef.current) return;
-    const t = Math.round((el.currentTime || 0) * 100) / 100;
-    if (loopA == null) {
-      setLoopA(0);
-      setLoopB(t);
-      showToast(`Loop A defaulted to 0.00s · B set at ${t.toFixed(2)}s`);
-      return;
-    }
-    if (t <= loopA + 0.15) {
-      showToast('Loop B must be after Loop A — let the track play a bit more');
-      return;
-    }
-    setLoopB(t);
-    setLoopActive(true);
-    showToast(`🔁 Looping ${loopA.toFixed(2)}s → ${t.toFixed(2)}s`);
-  }, [loopA, showToast]);
-
-  const clearLoop = useCallback(() => {
-    setLoopA(null);
-    setLoopB(null);
-    setLoopActive(false);
-  }, []);
-
-  const dur = duration > 0 ? duration : 30;
-  const chopSegments = useMemo(
-    () => Array.from({ length: 8 }, (_, i) => ({ start: (i * dur) / 8, end: ((i + 1) * dur) / 8 })),
-    [dur]
-  );
-
-  const chopTo = useCallback(
-    (i) => {
-      const el = mainAudioRef.current;
-      if (!el || !nowPlayingRef.current) return;
-      const seg = chopSegments[i];
-      if (!seg) return;
-      try {
-        el.currentTime = seg.start + 0.01;
-        setTime(seg.start);
-        if (el.paused) el.play().catch(() => {});
-      } catch (err) {}
-      setChopOn(true);
+  /* ---------------------------------------------------- keyboard layer */
+  const actionsRef = useRef({});
+  actionsRef.current = {
+    togglePlay,
+    toggleLoop,
+    toggleMute,
+    nudgeVolume,
+    seekBy,
+    chopPad: onChopPad,
+    chopOn,
+    studioOpen,
+    cycleTheme: () => {
+      const idx = THEMES.findIndex((t) => t.id === theme);
+      pickTheme(THEMES[(idx + 1) % THEMES.length].id);
     },
-    [chopSegments]
-  );
-
-  // ---------- decks ----------
-  const setDeck = useCallback((id, patch) => {
-    const apply = (prev) => ({ ...prev, ...(typeof patch === 'function' ? patch(prev) : patch) });
-    if (id === 'A') setDeckA(apply);
-    else setDeckB(apply);
-  }, []);
-
-  const loadDeckRaw = useCallback(
-    async (id, track) => {
-      const el = id === 'A' ? deckARef.current : deckBRef.current;
-      if (!el || !track || !track.preview) return false;
-      try {
-        engine.ensureCtx();
-        engine.attachDeck(id, el);
-        const cur = decksRef.current[id] || EMPTY_DECK;
-        setDeck(id, {
-          track,
-          playing: false,
-          time: 0,
-          duration: 30,
-          speed: cur.speed,
-          volume: cur.volume,
-        });
-        const ok = await engine.loadDeck(el, track.preview);
-        if (!ok) return false;
-        try {
-          el.playbackRate = cur.speed;
-          if ('preservesPitch' in el) el.preservesPitch = false;
-        } catch (err) {}
-        engine.applyCrossfader(xfRef.current);
-        try {
-          await el.play();
-        } catch (err) {}
-        return true;
-      } catch (err) {
-        return false;
-      }
-    },
-    [setDeck]
-  );
-
-  const loadDeck = useCallback(
-    async (id, track) => {
-      setView((v) => (v === 'grid' ? 'dj' : v));
-      const ok = await loadDeckRaw(id, track);
-      if (ok) showToast(`Deck ${id} ▶ ${track.title}`);
-      else showToast(`Deck ${id}: preview unavailable for that cut`);
-    },
-    [loadDeckRaw, showToast]
-  );
-
-  const toggleDeck = useCallback(
-    async (id) => {
-      const el = id === 'A' ? deckARef.current : deckBRef.current;
-      if (!el) return;
-      const cur = decksRef.current[id];
-      if (!cur || !cur.track) {
-        showToast(`Load a track into Deck ${id} first`);
-        return;
-      }
-      try {
-        engine.ensureCtx();
-        engine.attachDeck(id, el);
-        engine.applyCrossfader(xfRef.current);
-        if (el.paused) {
-          await el.play();
-          setActiveDeck(id);
-        } else {
-          el.pause();
-        }
-      } catch (err) {}
-    },
-    [showToast]
-  );
-
-  const deckSpeed = useCallback(
-    (id, v) => {
-      const el = id === 'A' ? deckARef.current : deckBRef.current;
-      try {
-        if (el) {
-          el.playbackRate = v;
-          if ('preservesPitch' in el) el.preservesPitch = false;
-        }
-      } catch (err) {}
-      setDeck(id, { speed: v });
-    },
-    [setDeck]
-  );
-
-  const deckVolume = useCallback(
-    (id, v) => {
-      try {
-        engine.setDeckVolume(id, v);
-      } catch (err) {}
-      setDeck(id, { volume: v });
-    },
-    [setDeck]
-  );
-
-  const deckSeek = useCallback(
-    (id, t) => {
-      const el = id === 'A' ? deckARef.current : deckBRef.current;
-      if (!el) return;
-      try {
-        const d = isFinite(el.duration) && el.duration > 0 ? el.duration : 30;
-        el.currentTime = Math.max(0, Math.min(d - 0.05, t));
-        setDeck(id, { time: el.currentTime });
-      } catch (err) {}
-    },
-    [setDeck]
-  );
-
-  const deckEject = useCallback(
-    (id) => {
-      const el = id === 'A' ? deckARef.current : deckBRef.current;
-      try {
-        if (el) {
-          el.pause();
-          el.removeAttribute('src');
-          el.load();
-        }
-      } catch (err) {}
-      setDeck(id, { track: null, playing: false, time: 0, duration: 30 });
-    },
-    [setDeck]
-  );
-
-  const onCrossfader = useCallback((v) => {
-    const val = Math.max(0, Math.min(1, v));
-    xfRef.current = val;
-    setCrossfader(val);
-    try {
-      engine.applyCrossfader(val);
-    } catch (err) {}
-  }, []);
-
-  // Deck element events.
-  useEffect(() => {
-    const attached = [];
-    const attach = (id, el) => {
-      if (!el) return;
-      const onTime = () => {
-        setDeck(id, {
-          time: el.currentTime || 0,
-          duration: isFinite(el.duration) && el.duration > 0 ? el.duration : 30,
-        });
-      };
-      const onPlay = () => {
-        setDeck(id, { playing: true });
-        setActiveDeck(id);
-      };
-      const onPause = () => setDeck(id, { playing: false });
-      const onEnded = () => setDeck(id, { playing: false });
-      el.addEventListener('timeupdate', onTime);
-      el.addEventListener('play', onPlay);
-      el.addEventListener('pause', onPause);
-      el.addEventListener('ended', onEnded);
-      attached.push([el, onTime, onPlay, onPause, onEnded]);
-    };
-    attach('A', deckARef.current);
-    attach('B', deckBRef.current);
-    return () => {
-      attached.forEach(([el, onTime, onPlay, onPause, onEnded]) => {
-        el.removeEventListener('timeupdate', onTime);
-        el.removeEventListener('play', onPlay);
-        el.removeEventListener('pause', onPause);
-        el.removeEventListener('ended', onEnded);
-      });
-    };
-  }, [setDeck]);
-
-  // Auto-DJ crossfade: when the live deck is ~2.4s from the end, load the next
-  // result into the idle deck and slide the crossfader across.
-  useEffect(() => {
-    if (!autoDj) return undefined;
-    const timer = setInterval(async () => {
-      if (transitioningRef.current) return;
-      try {
-        const cur = activeDeckRef.current;
-        const el = cur === 'A' ? deckARef.current : deckBRef.current;
-        const other = cur === 'A' ? 'B' : 'A';
-        const curTrack = (decksRef.current[cur] || {}).track;
-        if (!el || !curTrack || el.paused) return;
-        if (!isFinite(el.duration) || el.duration <= 0) return;
-        const remaining = el.duration - el.currentTime;
-        if (remaining > 2.4 || remaining < 0.05) return;
-        const list = filteredRef.current;
-        if (!list || list.length < 2) return;
-        const idx = list.findIndex((t) => t.id === curTrack.id);
-        const nextTrack = list[(idx + 1 + list.length) % list.length];
-        if (!nextTrack || nextTrack.id === curTrack.id) return;
-        transitioningRef.current = true;
-        const ok = await loadDeckRaw(other, nextTrack);
-        if (ok) {
-          const from = cur === 'A' ? 0 : 1;
-          const to = cur === 'A' ? 1 : 0;
-          try {
-            engine.sweepFilter(1800);
-          } catch (err) {}
-          xfRef.current = from;
-          setCrossfader(from);
-          try {
-            engine.applyCrossfader(from);
-          } catch (err) {}
-          const steps = 20;
-          for (let i = 1; i <= steps; i += 1) {
-            // eslint-disable-next-line no-await-in-loop
-            await new Promise((r) => setTimeout(r, 90));
-            const v = from + (to - from) * (i / steps);
-            xfRef.current = v;
-            setCrossfader(v);
-            try {
-              engine.applyCrossfader(v);
-            } catch (err) {}
-          }
-          activeDeckRef.current = other;
-          setActiveDeck(other);
-          try {
-            el.pause();
-          } catch (err) {}
-          showToast(`🎚 Auto-DJ → ${nextTrack.title}`);
-        }
-        transitioningRef.current = false;
-      } catch (err) {
-        transitioningRef.current = false;
-      }
-    }, 250);
-    return () => clearInterval(timer);
-  }, [autoDj, activeDeck, deckA.track, deckB.track, filteredRaw, loadDeckRaw, showToast]);
-
-  // Initial crossfader + bag.
-  useEffect(() => {
-    try {
-      engine.applyCrossfader(0.5);
-    } catch (err) {}
-  }, []);
-
-  // ---------- skip / dig / deck send ----------
-  const skipTrack = useCallback((track) => {
-    if (!track) return;
-    const next = addSkipped(track.id);
-    skippedRef.current = next;
-    setSkipped(next);
-  }, []);
-
-  const openDig = useCallback((track) => setDigTrack(track), []);
-
-  const digInto = (a, b) => {
-    setDigTrack(null);
-    setView('grid');
-    setSeedA(a);
-    setSeedB(b || '');
-    setBlender(Boolean(b));
-    setProfile('all');
-    setRarity('all');
-    setEra('all');
-    runSearch(a, b || '');
   };
 
-  // ---------- PRIME handlers ----------
-  const pickTheme = useCallback(
-    (id) => {
-      applyTheme(id);
-      setTheme(id);
-      const t = THEMES.find((x) => x.id === id);
-      showToast(`🎨 Theme → ${t ? t.label : id}`);
-    },
-    [showToast]
-  );
-
-  const bendTrack = useCallback((rate) => {
-    const el = mainAudioRef.current;
-    if (!el) return;
-    try {
-      el.playbackRate = Math.max(0.5, Math.min(2, rate));
-      if ('preservesPitch' in el) el.preservesPitch = false;
-    } catch (err) {}
-  }, []);
-
-  const brakeTrack = useCallback(() => {
-    const el = mainAudioRef.current;
-    if (!el || !nowPlayingRef.current) {
-      showToast('Play a track first, then hit the brake');
-      return;
-    }
-    showToast('🛑 Turntable Brake — spinning down…');
-    try {
-      const start = el.playbackRate || 1;
-      let step = 0;
-      const timer = setInterval(() => {
-        step += 1;
-        try {
-          el.playbackRate = Math.max(0.25, start * (1 - step / 12));
-          if (step >= 12) {
-            clearInterval(timer);
-            el.pause();
-            const mode = SPEED_MODES[fxRef.current.speed] || SPEED_MODES.normal;
-            el.playbackRate = mode.rate;
-          }
-        } catch (err) {
-          clearInterval(timer);
-        }
-      }, 55);
-    } catch (err) {}
-  }, [showToast]);
-
-  const getSynth = useCallback(() => {
-    if (!synthRef.current) {
-      try {
-        synthRef.current = createSynth();
-      } catch (err) {
-        synthRef.current = null;
-      }
-    }
-    return synthRef.current;
-  }, []);
-
-  const registerCanvas = useCallback((canvas) => {
-    videoCanvasRef.current = canvas || null;
-  }, []);
-
-  const toggleRecAudio = useCallback(async () => {
-    try {
-      if (!captureRef.current) captureRef.current = createMasterCapture();
-      const cap = captureRef.current;
-      if (!cap) {
-        showToast('Recorder unavailable in this browser');
-        return;
-      }
-      if (recAudioRef.current) {
-        recAudioRef.current = false;
-        setRecAudio(false);
-        const blob = await cap.stopAudio();
-        if (blob) {
-          downloadBlob('spotvibe-master-' + Date.now() + '.webm', blob);
-          showToast('\uD83D\uDCBE Master audio downloaded');
-        }
-      } else {
-        const res = cap.startAudio();
-        showToast(res && res.msg ? res.msg : 'Audio recorder toggled');
-        if (res && res.ok) {
-          recAudioRef.current = true;
-          setRecAudio(true);
-        }
-      }
-    } catch (err) {
-      recAudioRef.current = false;
-      setRecAudio(false);
-      showToast('Audio recorder unavailable in this browser');
-    }
-  }, [showToast]);
-
-  const toggleRecVideo = useCallback(async () => {
-    try {
-      if (!captureRef.current) captureRef.current = createMasterCapture();
-      const cap = captureRef.current;
-      if (!cap) {
-        showToast('Recorder unavailable in this browser');
-        return;
-      }
-      if (recVideoRef.current) {
-        recVideoRef.current = false;
-        setRecVideo(false);
-        const blob = await cap.stopVideo();
-        if (blob) {
-          downloadBlob('spotvibe-visualizer-' + Date.now() + '.webm', blob);
-          showToast('\uD83C\uDFA5 Visualizer video downloaded');
-        }
-      } else {
-        const res = cap.startVideo(videoCanvasRef.current);
-        showToast(res && res.msg ? res.msg : 'Video recorder toggled');
-        if (res && res.ok) {
-          recVideoRef.current = true;
-          setRecVideo(true);
-        }
-      }
-    } catch (err) {
-      recVideoRef.current = false;
-      setRecVideo(false);
-      showToast('Open Theater Mode first, then try REC Video');
-    }
-  }, [showToast]);
-
-  const toggleMixtape = useCallback(async () => {
-    if (mixtapeMode) {
-      setMixtapeMode(false);
-      showToast('\u26A1 15-Track Mixtape Builder off');
-      return;
-    }
-    setMixtapeMode(true);
-    setLoading(true);
-    setErrorMsg('');
-    try {
-      const typed = String(seedA || '').trim();
-      const scenario = typed || MIXTAPE_SCENARIOS[Math.floor(Math.random() * MIXTAPE_SCENARIOS.length)];
-      const res = await searchMixtape(scenario, skippedRef.current, 15);
-      setTracks(res.tracks || []);
-      setStreams(res.streams || []);
-      setSearchedTerm('\u26A1 Mixtape: ' + scenario);
-      setSearchCount((n) => n + 1);
-      setProfile('all');
-      setRarity('all');
-      setEra('all');
-      setKeyFilter('all');
-      showToast('\u26A1 15-Track Mixtape built for "' + scenario + '"');
-    } catch (err) {
-      setErrorMsg('Mixtape builder could not reach the discovery streams. Try again in a moment.');
-    } finally {
-      setLoading(false);
-    }
-  }, [mixtapeMode, seedA, showToast]);
-
-  const createCrateWithTracks = useCallback(
-    (name, list) => {
-      try {
-        const id = uid('crate');
-        const ordered = Array.isArray(list) ? list : [];
-        setCrates((prev) => [
-          ...prev,
-          { id, name: String(name || 'Auto Energy Setlist').slice(0, 60), createdAt: Date.now(), tracks: ordered },
-        ]);
-        setActiveCrateId(id);
-        showToast('\uD83D\uDDC4 Saved ' + ordered.length + ' tracks to "' + String(name || 'Auto Energy Setlist') + '"');
-      } catch (err) {
-        showToast('Could not save that crate');
-      }
-    },
-    [showToast]
-  );
-
-  const importBackup = useCallback(
-    (parsed) => {
-      try {
-        if (!parsed) {
-          showToast('That backup file was not valid JSON');
-          return;
-        }
-        if (Array.isArray(parsed.crates) && parsed.crates.length) {
-          setCrates(parsed.crates);
-          setActiveCrateId(parsed.crates[0].id);
-        }
-        if (Array.isArray(parsed.vibes) && parsed.vibes.length) setVibes(parsed.vibes);
-        if (parsed.fx) onFx(parsed.fx);
-        if (parsed.theme) pickTheme(parsed.theme);
-        showToast('\uD83D\uDCE5 Studio backup restored');
-      } catch (err) {
-        showToast('Could not import that backup');
-      }
-    },
-    [onFx, pickTheme, showToast]
-  );
-
-  const loadLocalFile = useCallback(
-    async (file) => {
-      try {
-        if (!file) return;
-        if (file.size > 45 * 1024 * 1024) {
-          showToast('File too large \u2014 keep local drops under 45 MB');
-          return;
-        }
-        const url = URL.createObjectURL(file);
-        const track = {
-          id: 'local-' + Date.now(),
-          title: String(file.name || 'Local Track').replace(/\.[^.]+$/, ''),
-          artist: 'Local File',
-          album: 'Local Drop \u2014 Deck A',
-          year: new Date().getFullYear(),
-          genre: 'Local',
-          preview: url,
-          art: '',
-          duration: 0,
-          profiles: [],
-          isGem: false,
-          bpm: 0,
-          camelot: '\u2014',
-        };
-        const ok = await loadDeckRaw('A', track);
-        if (!ok) {
-          showToast('Could not decode that local audio file');
-          return;
-        }
-        try {
-          const el = deckARef.current;
-          if (el) {
-            el.loop = false;
-            const p = el.play();
-            if (p && p.catch) p.catch(() => {});
-          }
-        } catch (err) {}
-        showToast('\uD83D\uDCA5 Loaded ' + file.name + ' \u2192 Deck A + studio FX');
-      } catch (err) {
-        showToast('Unsupported local file \u2014 use MP3 or WAV');
-      }
-    },
-    [loadDeckRaw, showToast]
-  );
-
-  // ---------- keyboard ----------
   useEffect(() => {
     const onKey = (e) => {
-      const target = e.target || {};
-      const tag = String(target.tagName || '').toLowerCase();
-      if (tag === 'input' || tag === 'textarea' || tag === 'select' || target.isContentEditable) return;
-      if (chopOn && nowPlaying && CHOP_KEYS.includes(e.key.toUpperCase())) {
+      const tgt = e.target;
+      const tag = (tgt && tgt.tagName) || '';
+      const isTyping =
+        tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (tgt && tgt.isContentEditable);
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const k = e.key;
+      if (k === '?') {
         e.preventDefault();
-        chopTo(CHOP_KEYS.indexOf(e.key.toUpperCase()));
+        setHelpOpen((v) => !v);
         return;
       }
-      if (beatOpen && /^[1-8]$/.test(e.key)) {
+      if (k === 'Escape') {
+        setHelpOpen(false);
+        setTheaterOpen(false);
+        setDrawerOpen(false);
+        setConnectOpen(false);
+        return;
+      }
+      if (isTyping) return;
+      const a = actionsRef.current;
+      const up = k.length === 1 ? k.toUpperCase() : k;
+
+      if (k === ' ' || k === 'Spacebar') {
+        if (tag === 'BUTTON' || tag === 'A') return;
         e.preventDefault();
-        try {
-          engine.triggerSfx(['subdrop', 'rewind', 'laser', 'riser', 'stab', 'rim', 'slide', 'airhorn'][Number(e.key) - 1]);
-        } catch (err) {}
+        a.togglePlay();
         return;
       }
-      if (e.key === 'Escape') {
-        if (theater) setTheater(false);
-        else if (digTrack) setDigTrack(null);
-        else if (vaultOpen) setVaultOpen(false);
-        return;
-      }
-      if (e.key === '?' || (e.key === '/' && e.shiftKey)) {
+      if (k === 'ArrowUp') {
         e.preventDefault();
-        setDockTab((v) => (v === 'help' ? null : 'help'));
+        a.nudgeVolume(0.05);
         return;
       }
-      if (e.key === 'Escape' && dockTab) {
-        setDockTab(null);
-        return;
-      }
-      if (e.key === ' ' && view !== 'swipe' && view !== 'dj') {
+      if (k === 'ArrowDown') {
         e.preventDefault();
-        togglePlay();
+        a.nudgeVolume(-0.05);
+        return;
+      }
+      if (viewRef.current === 'swipe' && (k === 'ArrowLeft' || k === 'ArrowRight')) {
+        return; // SwipeDeck owns ← / →
+      }
+      if (k === 'ArrowLeft') {
+        e.preventDefault();
+        a.seekBy(-5);
+        return;
+      }
+      if (k === 'ArrowRight') {
+        e.preventDefault();
+        a.seekBy(5);
+        return;
+      }
+
+      // Chop Track (8 pads) — Q..I while the chopper is armed.
+      if (a.chopOn) {
+        const ci = CHOP_KEYS.indexOf(up);
+        if (ci >= 0 && up.length === 1) {
+          e.preventDefault();
+          a.chopPad(ci);
+        }
+        return;
+      }
+      // Studio Lab owns Z–M and its neighbours while open.
+      if (a.studioOpen && up.length === 1) return;
+
+      switch (up) {
+        case 'L':
+          a.toggleLoop();
+          break;
+        case 'S':
+          setStudioOpen((v) => !v);
+          break;
+        case 'F':
+          setTheaterOpen((v) => !v);
+          break;
+        case 'M':
+          a.toggleMute();
+          break;
+        case 'T':
+          a.cycleTheme();
+          break;
+        case 'G':
+          setView('grid');
+          break;
+        case 'W':
+          setView('swipe');
+          break;
+        case 'D':
+          setView('dj');
+          break;
+        case 'C':
+          setDrawerOpen((v) => !v);
+          break;
+        default:
+          break;
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [chopOn, nowPlaying, chopTo, beatOpen, theater, vaultOpen, digTrack, togglePlay, view, dockTab]);
+  }, []);
 
-  // ---------- render ----------
-  const swipeResetKey = `${searchedTerm}|${profile}|${rarity}|${era}|${searchCount}`;
-  const deckCandidates = filteredRaw;
+  /* ------------------------------------------------------------ render */
+  const synthKeysEmpty = useMemo(() => new Set(), []);
+  const droppedKeys = typing ? SYNTH_KEYS : synthKeysEmpty;
+
+  const emptySet = useMemo(() => new Set(), []);
+  const likedList = useMemo(() => liked.map((t) => t.id), [liked]);
+  const crateList = useMemo(() => crateTracks.map((t) => t.id), [crateTracks]);
+
+  const curLiked = current ? likedIds.has(current.id) : false;
 
   return (
-    <div
-      className="relative min-h-screen overflow-x-hidden pb-[236px] sm:pb-[168px]"
-      onDragOver={(e) => {
-        if (e.dataTransfer && e.dataTransfer.types && e.dataTransfer.types.includes('Files')) {
-          e.preventDefault();
-          if (!dragOver) setDragOver(true);
-        }
-      }}
-      onDragLeave={() => setDragOver(false)}
-      onDrop={(e) => {
-        try {
-          e.preventDefault();
-          setDragOver(false);
-          const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
-          if (file) loadLocalFile(file);
-        } catch (err) {}
-      }}
-    >
-      <AuraCanvas palette={palette} variant="ambient" />
-      {dragOver && (
-        <div className="pointer-events-none fixed inset-0 z-[70] grid place-items-center bg-black/70 backdrop-blur-sm">
-          <div className="rounded-3xl border-2 border-dashed border-[#22d3ee] px-10 py-8 text-center">
-            <p className="text-3xl">🎵</p>
-            <p className="mt-2 text-sm font-black text-white">Drop MP3 / WAV to load into Deck A studio FX</p>
-          </div>
-        </div>
-      )}
+    <div className="min-h-screen bg-[#121212] text-white/90">
+      <audio
+        ref={audioRef}
+        preload="none"
+        data-testid="main-audio"
+        onTimeUpdate={onTimeUpdate}
+        onLoadedMetadata={onLoadedMetadata}
+        onEnded={onEnded}
+        onError={onAudioError}
+        onPlay={() => setIsPlaying(true)}
+        onPause={() => setIsPlaying(false)}
+      />
 
-      {/* ======= HEADER ======= */}
-      <header className="sticky top-0 z-40 border-b border-white/10 bg-[#020204]/85 backdrop-blur-2xl">
-        <div className="mx-auto max-w-[1600px] px-3 py-3 sm:px-4">
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="flex items-center gap-2.5">
-              <span className="grid h-10 w-10 place-items-center rounded-2xl bg-gradient-to-br from-[#1db954] via-[#22d3ee] to-[#8b5cf6] text-base font-black text-black shadow-[0_0_24px_-6px_#1db954]">
-                SV
-              </span>
-              <div className="leading-none">
-                <h1 className="text-lg font-black tracking-tight text-white sm:text-xl">
-                  SpotVibe <span className="grad-text">PRIME</span>
-                </h1>
-                <p className="mt-1 text-[10px] font-bold uppercase tracking-[0.2em] text-zinc-500">
-                  Zero login · Zero keys · Pure browser studio
-                </p>
-              </div>
+      {/* -------------------------------------------------------- header */}
+      <header className="sticky top-0 z-40 border-b border-white/5 bg-[#121212]/92 backdrop-blur-xl">
+        <div className="mx-auto flex max-w-[1500px] flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2.5">
+          <div className="flex items-center gap-2.5">
+            <span
+              className="grid h-9 w-9 shrink-0 place-items-center rounded-full"
+              style={{ background: 'var(--accent)', color: 'var(--accent-ink)' }}
+            >
+              <Icon name="spotify" size={18} />
+            </span>
+            <div className="min-w-0">
+              <h1 className="truncate text-[15px] font-black leading-tight tracking-tight text-white">
+                {APP_NAME.replace('APEX OMNIVERSE', '')}
+                <span style={{ color: 'var(--accent)' }}>APEX OMNIVERSE</span>
+              </h1>
+              <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-white/35">
+                Song discovery · DJ mixer · workstation · zero autoplay
+              </p>
             </div>
+          </div>
 
-            <div className="ml-auto flex flex-wrap items-center gap-1.5">
-              <label
-                title="Load local MP3/WAV files — drag & drop onto the page or pick here"
-                className="cursor-pointer rounded-full border border-[#22d3ee]/40 bg-[#22d3ee]/10 px-3 py-1.5 text-[11px] font-black text-[#a5f3fc] hover:bg-[#22d3ee]/20"
-              >
-                📂 Local MP3/WAV
-                <input
-                  type="file"
-                  accept=".mp3,.wav,.m4a,.ogg,audio/*"
-                  className="hidden"
-                  onChange={(e) => {
-                    try {
-                      const f = e.target.files && e.target.files[0];
-                      if (f) loadLocalFile(f);
-                      e.target.value = '';
-                    } catch (err) {}
-                  }}
+          <div className="ml-auto flex flex-wrap items-center gap-1.5">
+            <div className="flex items-center gap-1 rounded-full border border-white/8 bg-[#181818] px-2 py-1" role="group" aria-label="Theme switcher">
+              {THEMES.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  title={t.label}
+                  aria-label={`Theme: ${t.label}`}
+                  aria-pressed={theme === t.id}
+                  onClick={() => pickTheme(t.id)}
+                  className={cx(
+                    'h-5 w-5 rounded-full border-2 transition',
+                    theme === t.id ? 'scale-110 border-white' : 'border-white/15 hover:border-white/50'
+                  )}
+                  style={{ background: t.swatch }}
                 />
-              </label>
-              <div className="hidden items-center gap-1 rounded-full border border-white/10 bg-white/[0.03] p-1 md:flex">
-                {VIEWS.map((v) => (
-                  <button
-                    key={v.id}
-                    type="button"
-                    onClick={() => setView(v.id)}
-                    className={
-                      'rounded-full px-3 py-1.5 text-[11px] font-black transition ' +
-                      (view === v.id ? 'bg-white text-black' : 'text-zinc-400 hover:text-white')
-                    }
-                  >
-                    {v.label}
-                  </button>
-                ))}
-              </div>
-              <button
-                type="button"
-                onClick={() => setVaultOpen(true)}
-                className="rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-[11px] font-black text-zinc-200 hover:bg-white/10"
-              >
-                🗄 Crate Vault
-                <span className="ml-1.5 rounded-full bg-[#1db954]/20 px-1.5 py-0.5 text-[10px] text-[#7ee2a4]">
-                  {activeCrate ? activeCrate.tracks.length : 0}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={toggleMixtape}
-                title="15-Track Mixtape Builder"
-                className={
-                  'rounded-full border px-3 py-1.5 text-[11px] font-black transition ' +
-                  (mixtapeMode
-                    ? 'border-amber-300/60 bg-amber-400/20 text-amber-100'
-                    : 'border-white/10 bg-white/[0.04] text-zinc-200 hover:bg-white/10')
-                }
-              >
-                ⚡ 15-Track Mixtape
-              </button>
-              <button
-                type="button"
-                onClick={() => setDockTab('synth')}
-                title="Live Synth · Loop Station · Vocal Booth"
-                className="rounded-full border border-[#a855f7]/40 bg-[#a855f7]/10 px-3 py-1.5 text-[11px] font-black text-[#e9d5ff] hover:bg-[#a855f7]/20"
-              >
-                🎛 Studio
-              </button>
-              <button
-                type="button"
-                onClick={toggleRecAudio}
-                className={
-                  'rounded-full border px-3 py-1.5 text-[11px] font-black transition ' +
-                  (recAudio
-                    ? 'animate-pulse border-red-400/70 bg-red-500/30 text-red-100'
-                    : 'border-white/10 bg-white/[0.04] text-zinc-200 hover:bg-white/10')
-                }
-              >
-                {recAudio ? '■ Stop Audio' : '● REC Master Audio'}
-              </button>
-              <button
-                type="button"
-                onClick={toggleRecVideo}
-                className={
-                  'rounded-full border px-3 py-1.5 text-[11px] font-black transition ' +
-                  (recVideo
-                    ? 'animate-pulse border-red-400/70 bg-red-500/30 text-red-100'
-                    : 'border-white/10 bg-white/[0.04] text-zinc-200 hover:bg-white/10')
-                }
-              >
-                {recVideo ? '■ Stop Video' : '🎥 REC Visualizer Video'}
-              </button>
-              <div className="flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.03] px-2.5 py-2">
-                {THEMES.map((t) => (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() => pickTheme(t.id)}
-                    title={t.label}
-                    aria-label={'Theme ' + t.label}
-                    className={
-                      'h-4 w-4 rounded-full transition ' +
-                      (theme === t.id
-                        ? 'ring-2 ring-white ring-offset-1 ring-offset-[#020204]'
-                        : 'opacity-60 hover:opacity-100')
-                    }
-                    style={{ background: t.color }}
-                  />
-                ))}
-              </div>
-              <button
-                type="button"
-                onClick={() => setDockTab('help')}
-                title="Keyboard shortcuts (?)"
-                className="grid h-7 w-7 place-items-center rounded-full border border-white/10 bg-white/[0.04] text-[11px] font-black text-zinc-300 hover:bg-white/10"
-              >
-                ?
-              </button>
-            </div>
-          </div>
-
-          {/* Search / blender row */}
-          <form onSubmit={onSearchSubmit} className="mt-3 flex flex-wrap items-center gap-2">
-            <div className="flex min-w-[200px] flex-1 items-center gap-2">
-              <input
-                value={seedA}
-                onChange={(e) => setSeedA(e.target.value)}
-                placeholder="Artist, track, producer or sound…"
-                aria-label="Seed A search"
-                className="min-w-0 flex-1 rounded-full border border-white/10 bg-black/60 px-4 py-2.5 text-sm text-white outline-none transition placeholder:text-zinc-600 focus:border-[#1db954]/70 focus:shadow-[0_0_0_3px_rgba(29,185,84,0.12)]"
-              />
-              {blender && (
-                <>
-                  <span className="shrink-0 text-xs font-black text-[#8b5cf6]">×</span>
-                  <input
-                    value={seedB}
-                    onChange={(e) => setSeedB(e.target.value)}
-                    placeholder="Seed B — blend it…"
-                    aria-label="Seed B search"
-                    className="min-w-0 flex-1 rounded-full border border-[#8b5cf6]/40 bg-black/60 px-4 py-2.5 text-sm text-white outline-none transition placeholder:text-zinc-600 focus:border-[#8b5cf6]"
-                  />
-                </>
-              )}
+              ))}
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setBlender((b) => !b)}
-                title="Blend two artists or sounds together"
-                className={
-                  'rounded-full border px-3 py-2 text-[11px] font-black transition ' +
-                  (blender
-                    ? 'border-[#8b5cf6]/60 bg-[#8b5cf6]/20 text-white'
-                    : 'border-white/10 bg-white/[0.03] text-zinc-300 hover:bg-white/10')
-                }
-              >
-                {blender ? '🎨 Vibe Blender ON' : '🎨 Vibe Blender'}
-              </button>
-              <button
-                type="submit"
-                className="rounded-full bg-gradient-to-r from-[#1db954] to-[#0f8f3f] px-4 py-2 text-xs font-black text-white shadow-[0_0_22px_-6px_#1db954] transition hover:brightness-110"
-              >
-                🔍 Search 5 Streams
-              </button>
-              <button
-                type="button"
-                onClick={roulette}
-                className="rounded-full border border-white/10 bg-white/[0.03] px-3 py-2 text-[11px] font-black text-zinc-200 hover:bg-white/10"
-              >
-                🎲 Roulette
-              </button>
-              <button
-                type="button"
-                onClick={saveVibe}
-                className="rounded-full border border-[#22d3ee]/40 bg-[#22d3ee]/10 px-3 py-2 text-[11px] font-black text-[#a5f3fc] hover:bg-[#22d3ee]/20"
-              >
-                + Save Vibe
-              </button>
-            </div>
-          </form>
+            <Btn
+              tone={auth.token ? 'accent' : 'card'}
+              onClick={() => (auth.token ? disconnect() : setConnectOpen(true))}
+              title={auth.token ? 'Disconnect Spotify' : 'Connect Spotify (PKCE, Client ID only)'}
+            >
+              <Icon name="spotify" size={13} />
+              {auth.token ? profile?.display_name || 'Connected' : 'Connect Spotify'}
+            </Btn>
 
-          {/* Mobile view switcher */}
-          <div className="mt-2 flex gap-1 md:hidden">
-            {VIEWS.map((v) => (
-              <button
-                key={v.id}
-                type="button"
-                onClick={() => setView(v.id)}
-                className={
-                  'flex-1 rounded-full px-2 py-1.5 text-[10px] font-black transition ' +
-                  (view === v.id ? 'bg-white text-black' : 'bg-white/5 text-zinc-400')
-                }
-              >
-                {v.label}
-              </button>
-            ))}
+            <Btn tone={micOn ? 'accent' : 'card'} active={micOn} onClick={toggleMic} title="Live mic → Stereo Reverb & Delay (Vocal Booth)">
+              <Icon name="mic" size={13} />
+              {micOn ? 'Vocal Booth ON' : 'Vocal Booth'}
+            </Btn>
+
+            <Btn tone={recording ? 'danger' : 'card'} active={recording} onClick={toggleRecord} title="Record the mastered mix to .webm">
+              <Icon name={recording ? 'pause' : 'record'} size={13} />
+              {recording ? 'REC…' : 'REC Master Audio'}
+            </Btn>
+
+            <Btn tone={videoRecOn ? 'danger' : 'card'} active={videoRecOn} onClick={toggleVideoRec} title="Record Aura Theater visualizer + audio to .webm">
+              <Icon name="film" size={13} />
+              {videoRecOn ? 'REC Video…' : 'REC Visualizer Video'}
+            </Btn>
+
+            <Btn tone={studioOpen ? 'accent' : 'card'} active={studioOpen} onClick={() => setStudioOpen((v) => !v)} title="Studio Lab: sequencer, synth, arp, MIDI (S)">
+              <Icon name="sliders" size={13} />
+              Studio Lab
+            </Btn>
+
+            <Btn tone="card" onClick={() => setDrawerOpen(true)} title="Open My Crate (C)">
+              <Icon name="heart" size={13} />
+              My Crate
+              <Badge>{crateTracks.length}</Badge>
+            </Btn>
+
+            <Btn tone="card" onClick={() => setHelpOpen(true)} title="Keyboard shortcuts (?)">
+              <Icon name="help" size={13} />
+              ?
+            </Btn>
           </div>
         </div>
       </header>
 
-      {/* ======= MAIN ======= */}
-      <main className="relative z-10 mx-auto max-w-[1600px] px-3 pt-4 sm:px-4">
-        {/* Quick Vibe Pills */}
-        <section className="mb-3">
-          <div className="mb-1.5 flex items-center justify-between gap-2">
-            <Label>⚡ Quick Vibe Pills</Label>
-            <span className="text-[10px] font-bold text-zinc-600">tap to search instantly</span>
-          </div>
-          <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-1">
-            {VIBE_PRESETS.map((p) => (
-              <Pill
-                key={p.id}
-                active={searchedTerm === p.a && !loading}
-                tone="green"
-                onClick={() => applyVibe(p.a, p.b)}
-              >
-                {p.label}
-              </Pill>
-            ))}
-            {vibes.map((v) => (
-              <span key={v.id} className="flex shrink-0 items-center">
-                <button
-                  type="button"
-                  onClick={() => applyVibe(v.a, v.b)}
-                  className={
-                    'rounded-l-full border border-r-0 px-3.5 py-1.5 text-xs font-semibold tracking-wide transition ' +
-                    (searchedTerm === v.label
-                      ? 'border-[#22d3ee]/50 bg-[#22d3ee]/20 text-white'
-                      : 'border-white/10 bg-white/[0.03] text-[#a5f3fc] hover:bg-white/10')
-                  }
-                >
-                  📌 {v.label}
-                </button>
-                <button
-                  type="button"
-                  aria-label={'Remove vibe ' + v.label}
-                  onClick={() => removeVibe(v.id)}
-                  className="rounded-r-full border border-l-0 border-white/10 bg-white/[0.03] px-2 py-1.5 text-[10px] font-black text-zinc-500 hover:text-[#fda4af]"
-                >
-                  ✕
-                </button>
-              </span>
-            ))}
-          </div>
-        </section>
+      <main className="mx-auto max-w-[1500px] space-y-4 px-4 pb-[300px] pt-4">
+        {/* --------------------------------------------------- Studio Lab */}
+        <StudioLab
+          open={studioOpen}
+          onToggle={() => setStudioOpen((v) => !v)}
+          onRecordToggle={toggleRecord}
+          recording={recording}
+          stepBpm={stepBpm}
+          onBpmChange={setStepBpm}
+          droppedKeys={droppedKeys}
+        />
 
-        {/* Filters */}
-        <section className="glass mb-4 space-y-2.5 rounded-2xl border border-white/10 p-3">
-          <div className="flex flex-col gap-2 lg:flex-row lg:items-center">
-            <span className="w-[110px] shrink-0 text-[10px] font-bold uppercase tracking-[0.18em] text-zinc-500">
-              Sound Profile
-            </span>
-            <div className="no-scrollbar flex gap-1.5 overflow-x-auto pb-0.5">
-              {SOUND_PROFILES.map((p) => (
-                <Pill key={p.id} active={profile === p.id} tone="violet" onClick={() => setProfile(p.id)}>
-                  {p.label}
-                </Pill>
-              ))}
+        {/* ------------------------------------------------- Spotify Finder */}
+        <section className="rounded-2xl border border-white/5 bg-[#181818] p-3.5" aria-label="Trackify discovery">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex min-w-[240px] flex-1 items-center gap-2 rounded-full border border-white/10 bg-[#121212] px-3.5 py-2 focus-within:border-[var(--accent)]/60">
+              <Icon name="search" size={16} className="shrink-0 text-white/40" />
+              <input
+                value={seed1}
+                onChange={(e) => setSeed1(e.target.value)}
+                onKeyDown={onSearchKey}
+                onFocus={() => setTyping(true)}
+                onBlur={() => setTyping(false)}
+                placeholder='Type any song or artist — e.g. "Cold December Rod Wave" or "Nights Frank Ocean"'
+                aria-label="Seed song or artist"
+                className="w-full bg-transparent text-sm text-white placeholder:text-white/30 focus:outline-none"
+              />
+              {seed1 ? (
+                <button type="button" aria-label="Clear seed" onClick={() => setSeed1('')} className="text-white/35 hover:text-white">
+                  <Icon name="close" size={13} />
+                </button>
+              ) : null}
             </div>
-          </div>
-          <div className="flex flex-col gap-2 lg:flex-row lg:items-center">
-            <span className="w-[110px] shrink-0 text-[10px] font-bold uppercase tracking-[0.18em] text-zinc-500">
-              Rarity
-            </span>
-            <div className="flex flex-wrap gap-1.5">
-              {RARITY_OPTIONS.map((r) => (
-                <Pill key={r.id} active={rarity === r.id} tone="cyan" onClick={() => setRarity(r.id)}>
-                  {r.label}
-                </Pill>
-              ))}
-            </div>
-          </div>
-          <div className="flex flex-col gap-2 lg:flex-row lg:items-center">
-            <span className="w-[110px] shrink-0 text-[10px] font-bold uppercase tracking-[0.18em] text-zinc-500">
-              Era
-            </span>
-            <div className="flex flex-wrap gap-1.5">
-              {ERA_OPTIONS.map((r) => (
-                <Pill key={r.id} active={era === r.id} tone="green" onClick={() => setEra(r.id)}>
-                  {r.label}
-                </Pill>
-              ))}
-            </div>
-          </div>
-          <div className="flex flex-col gap-2 lg:flex-row lg:items-center">
-            <span className="w-[110px] shrink-0 text-[10px] font-bold uppercase tracking-[0.18em] text-zinc-500">
-              Harmonic Key
-            </span>
-            <div className="no-scrollbar flex gap-1.5 overflow-x-auto pb-0.5">
-              <Pill active={keyFilter === 'all'} tone="cyan" onClick={() => setKeyFilter('all')}>
-                All
-              </Pill>
-              {allKeys.map((k) => (
-                <Pill key={k} active={keyFilter === k} tone="cyan" onClick={() => setKeyFilter(k)}>
-                  {k}
-                </Pill>
-              ))}
-            </div>
-          </div>
-        </section>
 
-        {/* Result meta */}
-        <section className="mb-3 flex flex-wrap items-center gap-2 text-[11px] text-zinc-500">
-          <span className="font-bold text-zinc-300">
-            {loading ? 'Scanning 5 streams…' : `${visibleTracks.length} playable cuts`}
-          </span>
-          {searchedTerm && <span>· vibe “{searchedTerm}”</span>}
-          <span>· {tracks.length} unique previews found</span>
-          {skipped.length > 0 && <span>· {skipped.length} skipped</span>}
-          {streams.length > 0 && (
-            <span className="flex flex-wrap gap-1">
-              {streams.slice(0, 5).map((s) => (
-                <span
-                  key={s.id}
-                  title={s.term}
-                  className="rounded-full border border-white/10 bg-white/[0.03] px-2 py-0.5 text-[10px] font-bold text-zinc-400"
-                >
-                  {s.label || s.id}
+            <Btn tone={blend ? 'accent' : 'chip'} active={blend} onClick={() => setBlend((v) => !v)} title="Blend up to 3 seed songs into one DNA profile">
+              3-Seed DNA Blender
+            </Btn>
+
+            <Btn tone="accent" onClick={doSearch} disabled={loading} title="Find similar vocal songs">
+              {loading ? 'Digging…' : 'Trackify Search'}
+            </Btn>
+          </div>
+
+          {blend ? (
+            <div className="mt-2.5 grid gap-2 sm:grid-cols-2">
+              <div className="flex items-center gap-2 rounded-full border border-white/10 bg-[#121212] px-3.5 py-1.5">
+                <span className="text-[10px] font-black uppercase tracking-[0.14em]" style={{ color: 'var(--accent)' }}>
+                  Seed 2
                 </span>
-              ))}
-            </span>
-          )}
+                <input
+                  value={seed2}
+                  onChange={(e) => setSeed2(e.target.value)}
+                  onKeyDown={onSearchKey}
+                  onFocus={() => setTyping(true)}
+                  onBlur={() => setTyping(false)}
+                  placeholder="Second song / artist (optional)"
+                  aria-label="Seed 2"
+                  className="w-full bg-transparent text-sm text-white placeholder:text-white/30 focus:outline-none"
+                />
+              </div>
+              <div className="flex items-center gap-2 rounded-full border border-white/10 bg-[#121212] px-3.5 py-1.5">
+                <span className="text-[10px] font-black uppercase tracking-[0.14em]" style={{ color: 'var(--accent)' }}>
+                  Seed 3
+                </span>
+                <input
+                  value={seed3}
+                  onChange={(e) => setSeed3(e.target.value)}
+                  onKeyDown={onSearchKey}
+                  onFocus={() => setTyping(true)}
+                  onBlur={() => setTyping(false)}
+                  placeholder="Third song / artist (optional)"
+                  aria-label="Seed 3"
+                  className="w-full bg-transparent text-sm text-white placeholder:text-white/30 focus:outline-none"
+                />
+              </div>
+            </div>
+          ) : null}
+
+          <div className="mt-2.5 flex flex-wrap items-center gap-2">
+            <div className="flex min-w-[240px] flex-1 items-center gap-2 rounded-full border border-white/8 bg-[#121212] px-3.5 py-1.5">
+              <Icon name="spotify" size={14} className="shrink-0 text-white/40" />
+              <input
+                value={playlistUrl}
+                onChange={(e) => setPlaylistUrl(e.target.value)}
+                onKeyDown={onSearchKey}
+                onFocus={() => setTyping(true)}
+                onBlur={() => setTyping(false)}
+                placeholder="…or paste a Spotify playlist link to mine its similar vocal tracks"
+                aria-label="Spotify playlist URL"
+                className="w-full bg-transparent text-[13px] text-white placeholder:text-white/30 focus:outline-none"
+              />
+            </div>
+            <Badge>{auth.token ? 'Spotify Engine + Zero-Login fallback' : 'Zero-Login Mode (no account needed)'}</Badge>
+            {modeLabel ? <Badge>{modeLabel}</Badge> : null}
+          </div>
+
+          {note ? (
+            <p className="mt-2 rounded-lg border border-white/8 bg-[#121212]/70 px-3 py-2 text-[12px] leading-relaxed text-white/60" data-testid="discovery-note">
+              {note}
+            </p>
+          ) : null}
         </section>
 
-        {/* Content */}
+        {/* ------------------------------------------------------ FilterBar */}
+        <FilterBar
+          filters={filterState}
+          setFilters={setFilters}
+          seedArtist={seedArtist}
+          refCamelot={refCamelot}
+          count={baseTracks.length}
+          total={raw.length}
+          vibes={[]}
+          savedSearches={savedSearches}
+          activeVibe={activeVibe}
+          onVibe={handleVibe}
+          onSaveSearch={saveSearch}
+          onRemoveVibe={() => {}}
+          onRemoveSearch={(id) => setSavedSearches((list) => list.filter((s) => s.id !== id))}
+        />
+
+        {/* -------------------------------------------------- view switch */}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1 rounded-full border border-white/8 bg-[#181818] p-1">
+            <Pill active={view === 'grid'} onClick={() => setView('grid')} title="Spotify Grid (G)">
+              <Icon name="grid" size={13} /> Grid
+            </Pill>
+            <Pill active={view === 'swipe'} onClick={() => setView('swipe')} title="Rapid Swipe Deck (W)">
+              <Icon name="layers" size={13} /> Swipe Deck
+            </Pill>
+            <Pill active={view === 'dj'} onClick={() => setView('dj')} title="Dual-Deck DJ Crossfader (D)">
+              <Icon name="sliders" size={13} /> DJ Crossfader
+            </Pill>
+          </div>
+          {view === 'swipe' && skipped.length ? (
+            <Btn tone="chip" onClick={resetSkipped} title="Bring skipped tracks back into the Swipe Deck">
+              Restore {skipped.length} skipped
+            </Btn>
+          ) : null}
+          <span className="ml-auto text-[11px] font-semibold text-white/35">
+            {baseTracks.length} vocal matches · Auto-Play Next is {autoNext ? 'ON' : 'OFF'} · nothing autoplays
+          </span>
+        </div>
+
+        {/* ------------------------------------------------------- content */}
         {loading ? (
-          <Skeletons count={10} />
-        ) : view === 'grid' ? (
-          errorMsg && visibleTracks.length === 0 ? (
-            <div className="glass mx-auto max-w-xl rounded-2xl border border-white/10 p-8 text-center">
-              <p className="text-3xl">🛰️</p>
-              <p className="mt-2 text-sm font-bold text-white">{errorMsg}</p>
-              <button
-                type="button"
-                onClick={() => runSearch(seedA, blender ? seedB : '')}
-                className="mt-4 rounded-full bg-gradient-to-r from-[#1db954] to-[#22d3ee] px-5 py-2 text-xs font-black text-black"
-              >
-                ↺ Retry discovery
-              </button>
-            </div>
-          ) : visibleTracks.length === 0 ? (
-            <div className="glass mx-auto max-w-xl rounded-2xl border border-white/10 p-8 text-center">
-              <p className="text-3xl">🎛️</p>
-              <p className="mt-2 text-sm font-bold text-white">
-                No tracks match this filter combination.
-              </p>
-              <button
-                type="button"
-                onClick={() => {
-                  setProfile('all');
-                  setRarity('all');
-                  setEra('all');
-                }}
-                className="mt-4 rounded-full bg-white/5 px-5 py-2 text-xs font-black text-zinc-200 hover:bg-white/10"
-              >
-                Clear filters
-              </button>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-              {visibleTracks.map((t) => (
-                <SongCard
-                  key={t.id}
-                  track={t}
-                  isActive={nowPlaying && nowPlaying.id === t.id}
-                  isPlaying={playing}
-                  inCrate={isInCrate(t.id)}
-                  onPlay={playTrack}
-                  onDig={openDig}
-                  onDeck={loadDeck}
-                  onCrate={toggleInCrate}
-                />
-              ))}
-            </div>
-          )
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4" data-testid="loading-skeletons">
+            {Array.from({ length: 8 }).map((_, i) => (
+              <div key={i} className="rounded-xl border border-white/5 bg-[#181818] p-3">
+                <div className="skeleton aspect-square w-full rounded-lg" />
+                <div className="skeleton mt-3 h-3.5 w-3/4 rounded" />
+                <div className="skeleton mt-2 h-3 w-1/2 rounded" />
+                <div className="mt-3 flex gap-2">
+                  <div className="skeleton h-7 w-16 rounded-full" />
+                  <div className="skeleton h-7 w-16 rounded-full" />
+                </div>
+              </div>
+            ))}
+          </div>
         ) : view === 'swipe' ? (
           <SwipeDeck
-            tracks={filteredRaw}
-            resetKey={swipeResetKey}
-            nowPlayingId={nowPlaying ? nowPlaying.id : null}
-            playing={playing}
+            tracks={swipeTracks}
+            onSkip={onSkip}
+            onSave={addToCrate}
             onPlay={playTrack}
-            onSkip={skipTrack}
-            onSave={toggleInCrate}
-            onDig={openDig}
-            onDeck={loadDeck}
-            isInCrate={isInCrate}
-            crateName={activeCrateName}
+            onLike={toggleLike}
+            currentId={current ? current.id : ''}
+            isPlaying={isPlaying}
+            likedIds={likedList}
+            crateIds={crateList}
+            onCrate={addToCrate}
           />
+        ) : view === 'dj' ? (
+          <DjDecks tracks={baseTracks} />
+        ) : baseTracks.length ? (
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4" data-testid="track-grid">
+            {baseTracks.map((t) => (
+              <TrackCard
+                key={t.id}
+                track={t}
+                isCurrent={!!current && current.id === t.id}
+                isPlaying={isPlaying}
+                onPlay={playTrack}
+                onMore={moreLikeThis}
+                liked={likedIds.has(t.id)}
+                onLike={toggleLike}
+                inCrate={crateIds.has(t.id)}
+                onCrate={addToCrate}
+                seedCamelot={refCamelot}
+                seedArtist={seedArtist}
+              />
+            ))}
+          </div>
         ) : (
-          <DjStudio
-            decks={{ A: deckA, B: deckB }}
-            crossfader={crossfader}
-            onCrossfader={onCrossfader}
-            autoDj={autoDj}
-            onToggleAutoDj={() => {
-              setAutoDj((v) => {
-                showToast(!v ? 'Auto-DJ armed — crossfades into the next cut' : 'Auto-DJ off');
-                return !v;
-              });
-            }}
-            activeDeck={activeDeck}
-            candidates={deckCandidates}
-            onToggleDeck={toggleDeck}
-            onDeckSpeed={deckSpeed}
-            onDeckVolume={deckVolume}
-            onDeckSeek={deckSeek}
-            onDeckEject={deckEject}
-            onLoadDeck={loadDeck}
-          />
+          <section className="rounded-2xl border border-dashed border-white/10 bg-[#181818] px-5 py-12 text-center" data-testid="empty-state">
+            <div className="mx-auto grid h-14 w-14 place-items-center rounded-full" style={{ background: 'var(--accent)', color: 'var(--accent-ink)' }}>
+              <Icon name="spotify" size={26} />
+            </div>
+            <h2 className="mt-4 text-lg font-black tracking-tight text-white">Start digging</h2>
+            <p className="mx-auto mt-1.5 max-w-xl text-[13px] leading-relaxed text-white/55">
+              Works instantly in <strong className="text-white/80">Zero-Login Mode</strong> — type a seed song
+              or paste a Spotify playlist link. Vocal-only matches, BPM + Camelot badges, inline Spotify embeds
+              and 100% manual playback.
+            </p>
+            <div className="mt-4 flex flex-wrap justify-center gap-2">
+              {['Cold December Rod Wave', 'Nights Frank Ocean', 'Melodic Pain Rap', 'Late Night R&B'].map((s) => {
+                const map = {
+                  'Melodic Pain Rap': 'Pain Rap',
+                  'Late Night R&B': 'R&B',
+                };
+                return (
+                  <Btn
+                    key={s}
+                    tone="chip"
+                    onClick={() => {
+                      setBlend(false);
+                      setSeed1(s);
+                      setSeed2('');
+                      setSeed3('');
+                      runSearch({ seeds: [s], playlistUrl: '' });
+                    }}
+                  >
+                    {s}
+                  </Btn>
+                );
+              })}
+              <Btn tone="chip" onClick={() => setDrawerOpen(true)} title="Open My Crate">
+                My Crate
+              </Btn>
+              <Btn tone="chip" onClick={() => setHelpOpen(true)} title="Keyboard shortcuts (?)">
+                ? Shortcuts
+              </Btn>
+            </div>
+            {raw.length > 0 ? (
+              <p className="mt-3 text-[12px] text-white/40">
+                {raw.length} tracks loaded but your filters hide them all — loosen the era, rarity or harmonic key filter.
+              </p>
+            ) : null}
+          </section>
         )}
       </main>
 
-      {/* ======= PLAYER ======= */}
+      {/* ------------------------------------------------------- PlayerBar */}
       <PlayerBar
-        track={nowPlaying}
-        playing={playing}
-        time={time}
+        track={current}
+        isPlaying={isPlaying}
+        onTogglePlay={togglePlay}
+        currentTime={currentTime}
         duration={duration}
-        onToggle={togglePlay}
-        onSeek={seek}
-        onNext={() => stepTrack(1)}
-        onPrev={() => stepTrack(-1)}
-        hasNext={visibleTracks.length > 1}
-        hasPrev={visibleTracks.length > 1}
+        onSeek={seekTo}
+        fx={fx}
+        setFx={setFx}
+        fxOpen={fxOpen}
+        setFxOpen={setFxOpen}
+        autoNext={autoNext}
+        setAutoNext={setAutoNext}
+        onNext={() => playAdjacent(1)}
+        onPrev={() => playAdjacent(-1)}
         loopA={loopA}
         loopB={loopB}
-        loopActive={loopActive}
-        onSetA={setLoopAatCurrent}
-        onSetB={setLoopBatCurrent}
-        onToggleLoop={() => setLoopActive((v) => !v)}
-        onClearLoop={clearLoop}
+        setLoopA={setLoopA}
+        setLoopB={setLoopB}
+        clearLoops={() => {
+          setLoopA(null);
+          setLoopB(null);
+          setLoopOn(false);
+        }}
         chopOn={chopOn}
-        onToggleChop={() => setChopOn((v) => !v)}
-        onChop={chopTo}
-        chopSegments={chopSegments}
-        fx={fx}
-        onFx={onFx}
-        onOpenTheater={() => setTheater(true)}
-        onOpenBeatLab={() => setBeatOpen((v) => !v)}
-        onOpenVault={() => setVaultOpen(true)}
-        onDig={openDig}
-        onSendDeck={loadDeck}
-        beatOpen={beatOpen}
-        vaultOpen={vaultOpen}
-        onBend={bendTrack}
-        onBrake={brakeTrack}
+        setChopOn={setChopOn}
+        chopPad={chopPad}
+        onChopPad={onChopPad}
+        onScratch={onScratch}
+        onScratchEnd={onScratchEnd}
+        onTheater={() => setTheaterOpen(true)}
+        liked={curLiked}
+        onLike={() => toggleLike(current)}
+        queueCount={baseTracks.length}
       />
 
-      {/* ======= DRAWERS / OVERLAYS ======= */}
-      {beatOpen && <BeatLab onClose={() => setBeatOpen(false)} />}
+      {/* ----------------------------------------------------- CrateDrawer */}
+      <CrateDrawer
+        open={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        crates={crates}
+        activeCrateId={activeCrate.id}
+        onSelectCrate={(id) => setActiveCrateId(id)}
+        onNewCrate={createCrate}
+        onDeleteCrate={deleteCrate}
+        tracks={crateTracks}
+        onRemove={removeFromCrate}
+        onClear={clearCrate}
+        onPlay={playTrack}
+        currentId={current ? current.id : ''}
+        isPlaying={isPlaying}
+        likedIds={likedList}
+        onLike={toggleLike}
+        onAutoSequence={autoSequence}
+        onCreateSpotify={createPlaylist}
+        onCopyTracklist={copyTracklist}
+        onShare={shareMix}
+        onExportJson={exportJson}
+        onImportFile={importFile}
+        onPoster={makePoster}
+        spotifyConnected={!!auth.token}
+        onSpotifyConnect={() => setConnectOpen(true)}
+        note={note}
+      />
 
-      {vaultOpen && (
-        <CratesVault
-          crates={crates}
-          activeCrateId={activeCrate ? activeCrate.id : activeCrateId}
-          palette={palette}
-          skippedCount={skipped.length}
-          onClose={() => setVaultOpen(false)}
-          onSelectCrate={(id) => setActiveCrateId(id)}
-          onCreateCrate={createCrate}
-          onDeleteCrate={deleteCrate}
-          onClearCrate={clearCrate}
-          onRemoveTrack={removeFromCrate}
-          onResetSkipped={resetSkipped}
-          onPlay={playTrack}
-          toast={showToast}
-        />
-      )}
+      {/* ----------------------------------------------------- AuraTheater */}
+      <AuraTheater
+        open={theaterOpen}
+        track={current}
+        onClose={() => setTheaterOpen(false)}
+        registerCanvas={registerCanvas}
+        videoRecOn={videoRecOn}
+        onVideoRec={toggleVideoRec}
+      />
 
-      {theater && (
-        <PrimeTheater
-          track={nowPlaying}
-          palette={palette}
-          playing={playing}
-          onClose={() => setTheater(false)}
-          canvasCb={registerCanvas}
-          onRecVideo={toggleRecVideo}
-          videoRec={recVideo}
-        />
-      )}
+      {/* --------------------------------------------------------- HelpHud */}
+      <HelpHud open={helpOpen} onClose={() => setHelpOpen(false)} />
 
-      {dockTab && (
-        <StudioDock
-          tab={dockTab}
-          setTab={setDockTab}
-          onClose={() => setDockTab(null)}
-          synth={getSynth()}
-          onToast={showToast}
-          vault={{
-            crates,
-            vibes,
-            activeCrate,
-            fx,
-            theme,
-            onCreateCrate: createCrateWithTracks,
-            onImportBackup: importBackup,
-            onSetTheme: pickTheme,
-          }}
-          localFile={{ onFile: loadLocalFile }}
-        />
-      )}
-
-      {digTrack && (
+      {/* ----------------------------------------------- Connect dialog */}
+      {connectOpen ? (
         <div
-          className="fixed inset-0 z-[85] overflow-y-auto bg-black/80 p-3 backdrop-blur-md sm:p-6"
-          onClick={() => setDigTrack(null)}
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 px-4 backdrop-blur-md"
+          role="dialog"
+          aria-label="Connect Spotify"
+          onClick={() => setConnectOpen(false)}
         >
           <div
-            role="dialog"
-            aria-label="Dig Deeper"
-            className="glass-strong mx-auto mt-[8vh] w-full max-w-lg rounded-3xl border border-white/10 p-5"
+            className="w-full max-w-md rounded-2xl border border-white/10 bg-[#181818] p-5 shadow-[0_30px_90px_rgba(0,0,0,0.8)]"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="mb-3 flex items-start justify-between gap-3">
-              <div>
-                <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-[#22d3ee]">
-                  🔎 Dig Deeper rabbit hole
-                </p>
-                <h3 className="mt-1 text-lg font-black leading-tight text-white">{digTrack.title}</h3>
-                <p className="text-xs font-bold text-[#1db954]">
-                  {digTrack.artist} · {digTrack.album}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setDigTrack(null)}
-                className="rounded-full bg-white/5 px-3 py-1 text-[11px] font-bold text-zinc-300 hover:bg-white/10"
-              >
-                Close ✕
+            <div className="flex items-center justify-between">
+              <h3 className="text-[15px] font-black tracking-tight text-white">Connect Spotify</h3>
+              <button type="button" aria-label="Close" className="text-white/40 hover:text-white" onClick={() => setConnectOpen(false)}>
+                <Icon name="close" size={15} />
               </button>
             </div>
-
-            <div className="space-y-1.5">
-              <button
-                type="button"
-                onClick={() => digInto(digTrack.artist, '')}
-                className="w-full rounded-xl border border-white/10 bg-white/[0.04] px-4 py-3 text-left text-sm font-bold text-zinc-100 hover:border-[#1db954]/50 hover:bg-white/[0.08]"
-              >
-                More from {digTrack.artist}
-                <span className="block text-[10px] font-bold text-zinc-500">
-                  full discography sweep across 5 streams
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => digInto(digTrack.genre + ' deep cuts', digTrack.artist)}
-                className="w-full rounded-xl border border-white/10 bg-white/[0.04] px-4 py-3 text-left text-sm font-bold text-zinc-100 hover:border-[#8b5cf6]/50 hover:bg-white/[0.08]"
-              >
-                {digTrack.genre} deep cuts
-                <span className="block text-[10px] font-bold text-zinc-500">
-                  blended with {digTrack.artist}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => digInto(digTrack.title + ' ' + digTrack.genre, '')}
-                className="w-full rounded-xl border border-white/10 bg-white/[0.04] px-4 py-3 text-left text-sm font-bold text-zinc-100 hover:border-[#22d3ee]/50 hover:bg-white/[0.08]"
-              >
-                Sounds like “{digTrack.title}”
-                <span className="block text-[10px] font-bold text-zinc-500">
-                  same title / genre / producer energy
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => digInto(digTrack.album || digTrack.title, digTrack.artist)}
-                className="w-full rounded-xl border border-white/10 bg-white/[0.04] px-4 py-3 text-left text-sm font-bold text-zinc-100 hover:border-[#1db954]/50 hover:bg-white/[0.08]"
-              >
-                Album rabbit hole: {digTrack.album || digTrack.title}
-                <span className="block text-[10px] font-bold text-zinc-500">
-                  official album tracks and B-side cuts
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => digInto(digTrack.title + ' remix', digTrack.artist)}
-                className="w-full rounded-xl border border-white/10 bg-white/[0.04] px-4 py-3 text-left text-sm font-bold text-zinc-100 hover:border-[#8b5cf6]/50 hover:bg-white/[0.08]"
-              >
-                Remix / sample flip of {digTrack.title}
-                <span className="block text-[10px] font-bold text-zinc-500">
-                  chopped, flipped and remix edits
-                </span>
-              </button>
-            </div>
-
-            <p className="mt-4 mb-1.5 text-[10px] font-bold uppercase tracking-[0.18em] text-zinc-500">
-              Open outside SpotVibe
+            <p className="mt-2 text-[12.5px] leading-relaxed text-white/55">
+              Authorization Code with PKCE — only your own Spotify <strong className="text-white/80">Client ID</strong> is needed
+              (stored in this browser, no client secret). Add this Redirect URI in your Spotify app:
             </p>
-            <div className="flex flex-wrap gap-1.5">
-              {platformLinks(digTrack).map((l) => (
-                <a
-                  key={l.id}
-                  href={l.url}
-                  target="_blank"
-                  rel="noreferrer noopener"
-                  className="rounded-full border border-white/10 px-3 py-1.5 text-[11px] font-bold transition hover:bg-white/10"
-                  style={{ color: l.color }}
-                >
-                  {l.label} ↗
-                </a>
-              ))}
-              {digTrack.viewUrl && (
-                <a
-                  href={digTrack.viewUrl}
-                  target="_blank"
-                  rel="noreferrer noopener"
-                  className="rounded-full border border-white/10 px-3 py-1.5 text-[11px] font-bold text-zinc-200 hover:bg-white/10"
-                >
-                  Apple Music ↗
-                </a>
-              )}
+            <code className="mt-2 block break-all rounded-lg border border-white/8 bg-[#121212] px-3 py-2 text-[11.5px] text-white/70">
+              {typeof window !== 'undefined' ? window.location.origin + '/' : ''}
+            </code>
+            <input
+              value={clientIdInput}
+              onChange={(e) => setClientIdInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') startConnect();
+              }}
+              placeholder="Spotify Client ID"
+              aria-label="Spotify Client ID"
+              className="mt-3 w-full rounded-xl border border-white/10 bg-[#121212] px-3.5 py-2.5 text-sm text-white placeholder:text-white/30 focus:border-[var(--accent)]/60 focus:outline-none"
+            />
+            <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
+              <Btn tone="chip" onClick={() => setConnectOpen(false)}>
+                Cancel
+              </Btn>
+              <Btn tone="accent" onClick={startConnect} title="Open Spotify's PKCE consent screen">
+                <Icon name="spotify" size={13} /> Connect
+              </Btn>
             </div>
+            <p className="mt-3 text-[11.5px] leading-relaxed text-white/40">
+              Zero-Login mode keeps working without any connection — Spotify only adds direct search,
+              Liked Songs saving and real playlist export.
+            </p>
           </div>
         </div>
-      )}
+      ) : null}
 
-      <Toast message={toast} />
-
-      {/* Hidden audio elements */}
-      <audio ref={mainAudioRef} preload="none" />
-      <audio ref={deckARef} preload="none" />
-      <audio ref={deckBRef} preload="none" />
+      {/* ------------------------------------------------------------ toast */}
+      {toastMsg ? (
+        <div
+          className="pointer-events-none fixed bottom-[190px] left-1/2 z-[90] -translate-x-1/2 rounded-full border border-white/10 bg-[#242424] px-4 py-2 text-[12.5px] font-semibold text-white shadow-[0_18px_50px_rgba(0,0,0,0.7)]"
+          role="status"
+          data-testid="toast"
+        >
+          {toastMsg}
+        </div>
+      ) : null}
     </div>
   );
 }
