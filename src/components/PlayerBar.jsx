@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
 import { SPEED_MODES, EQ_BANDS, CHOP_KEYS } from '../lib/audioEngine.js';
+import engine from '../lib/audioEngine.js';
+import TurntableArt from './TurntableArt.jsx';
 import { fmtTime } from './ui.jsx';
 
 function FxRack({ fx, onFx, onClose }) {
@@ -129,6 +131,59 @@ function FxRack({ fx, onFx, onClose }) {
             className="w-full"
           />
           <p className="text-[10px] text-zinc-500">0 dB → +15 dB low-end shelf at 80Hz.</p>
+
+          {/* PRIME DJ FX: sidechain pump, hold stutter, custom speed */}
+          <div className="mt-3 space-y-2 border-t border-white/10 pt-3">
+            <button
+              type="button"
+              onClick={() => onFx({ sidechain: !fx.sidechain })}
+              className={
+                'w-full rounded-lg px-2 py-2 text-[11px] font-bold transition ' +
+                (fx.sidechain
+                  ? 'bg-gradient-to-r from-[#f97316] to-[#8b5cf6] text-white'
+                  : 'bg-white/[0.05] text-zinc-300 hover:bg-white/10')
+              }
+            >
+              Sidechain Kick Pump {fx.sidechain ? 'ON' : 'OFF'}
+            </button>
+            <div className="flex gap-1.5">
+              {[
+                { id: '8', label: 'Stutter 1/8' },
+                { id: '16', label: 'Stutter 1/16' },
+              ].map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  onPointerDown={() => engine.startStutter(s.id)}
+                  onPointerUp={() => engine.stopStutter()}
+                  onPointerLeave={() => engine.stopStutter()}
+                  onPointerCancel={() => engine.stopStutter()}
+                  className="flex-1 touch-none select-none rounded-lg bg-white/[0.05] px-2 py-2 text-[11px] font-bold text-zinc-200 transition hover:bg-[#22d3ee]/25 active:bg-[#22d3ee] active:text-black"
+                >
+                  ⚡ {s.label}
+                </button>
+              ))}
+            </div>
+            <div>
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-bold text-zinc-300">Custom Speed</span>
+                <span className="font-bold text-[#22d3ee]">
+                  {(fx.speed === 'custom' ? fx.customRate || 1 : 1).toFixed(2)}x
+                </span>
+              </div>
+              <input
+                type="range"
+                min="0.65"
+                max="1.35"
+                step="0.01"
+                aria-label="Custom playback speed"
+                value={fx.speed === 'custom' ? fx.customRate || 1 : 1}
+                onChange={(e) => onFx({ speed: 'custom', customRate: Number(e.target.value) })}
+                className="w-full"
+              />
+              <p className="text-[10px] text-zinc-500">Hold a stutter pad for beat-repeat · drag 0.65x → 1.35x.</p>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -193,6 +248,8 @@ export default function PlayerBar({
   onSendDeck,
   beatOpen,
   vaultOpen,
+  onBend,
+  onBrake,
 }) {
   const [fxOpen, setFxOpen] = useState(false);
   const dur = duration > 0 ? duration : 30;
@@ -253,16 +310,16 @@ export default function PlayerBar({
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-4">
           {/* Track identity */}
           <div className="flex min-w-0 items-center gap-3 sm:w-[26%]">
-            <div className="relative h-12 w-12 shrink-0 overflow-hidden rounded-xl bg-[#0d0d12] sm:h-14 sm:w-14">
-              {track?.art ? (
-                <img src={track.art} alt="" className="h-full w-full object-cover" />
-              ) : (
-                <span className="grid h-full w-full place-items-center text-lg opacity-40">♫</span>
-              )}
-              {playing && (
-                <span className="absolute inset-x-0 bottom-0 h-0.5 bg-gradient-to-r from-[#1db954] to-[#22d3ee]" />
-              )}
-            </div>
+            <TurntableArt
+              track={track}
+              playing={playing}
+              time={time}
+              duration={dur}
+              onScrub={onSeek}
+              onBend={onBend}
+              onBrake={onBrake}
+              size="h-14 w-14 rounded-xl sm:h-16 sm:w-16"
+            />
             <div className="min-w-0">
               <p className="truncate text-sm font-bold text-white">
                 {track ? track.title : 'Nothing playing yet'}

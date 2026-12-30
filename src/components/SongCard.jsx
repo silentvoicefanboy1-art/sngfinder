@@ -94,6 +94,17 @@ export default function SongCard({
         </div>
 
         <div className="flex flex-wrap gap-1">
+          {track.bpm ? (
+            <span className="rounded-md bg-[#22d3ee]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#22d3ee]">
+              {track.bpm} BPM
+            </span>
+          ) : null}
+          {track.camelot && track.camelot !== '—' ? (
+            <span className="rounded-md bg-[#8b5cf6]/20 px-1.5 py-0.5 text-[10px] font-bold text-[#c4b5fd]">
+              {track.camelot}
+              {track.key && track.key !== '—' ? ' · ' + track.key : ''}
+            </span>
+          ) : null}
           <span className="rounded-md bg-[#1db954]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#1db954]">
             {track.genre}
           </span>
