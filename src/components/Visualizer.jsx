@@ -1,209 +1,335 @@
-import React, { useEffect, useRef } from 'react';
-import engine from '../lib/audioEngine.js';
+// Live 48-bar spectrum, oscilloscope, and the full-screen 3D "Aura Theater"
+// (audio-reactive particle tunnel + wave + spectrum + spinning cover).
 
-function hexA(hex, alpha) {
+import React, { useEffect, useRef } from 'react';
+import { engine } from '../lib/audioEngine.js';
+import { Icon, Btn } from './ui.jsx';
+
+function cssAccents() {
   try {
-    const h = String(hex || '#1db954').replace('#', '');
-    const n = h.length === 3 ? h.split('').map((c) => c + c).join('') : h;
-    const r = parseInt(n.slice(0, 2), 16) || 29;
-    const g = parseInt(n.slice(2, 4), 16) || 185;
-    const b = parseInt(n.slice(4, 6), 16) || 84;
-    return 'rgba(' + r + ',' + g + ',' + b + ',' + alpha + ')';
-  } catch (e) {
-    return 'rgba(29,185,84,' + alpha + ')';
+    const cs = getComputedStyle(document.documentElement);
+    const a = cs.getPropertyValue('--accent').trim() || '#1DB954';
+    const b = cs.getPropertyValue('--accent-2').trim() || '#1ED760';
+    const c = cs.getPropertyValue('--accent-3').trim() || '#14833B';
+    return [a, b, c];
+  } catch (err) {
+    return ['#1DB954', '#1ED760', '#14833B'];
   }
 }
 
-export function AuraCanvas({ palette, variant = 'ambient' }) {
-  const ref = useRef(null);
-  const palRef = useRef(palette);
-  palRef.current = palette;
-
-  useEffect(() => {
-    const cv = ref.current;
-    if (!cv) return undefined;
-    let raf = 0;
-    let w = 0;
-    let h = 0;
-    const t0 = performance.now();
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-
-    const resize = () => {
-      try {
-        w = cv.clientWidth || window.innerWidth;
-        h = cv.clientHeight || window.innerHeight;
-        cv.width = Math.max(1, Math.floor(w * dpr));
-        cv.height = Math.max(1, Math.floor(h * dpr));
-        const ctx = cv.getContext('2d');
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      } catch (e) {}
-    };
-    resize();
-    window.addEventListener('resize', resize);
-
-    const draw = (now) => {
-      raf = requestAnimationFrame(draw);
-      try {
-        const ctx = cv.getContext('2d');
-        if (!ctx || !w || !h) return;
-        const t = (now - t0) / 1000;
-        const bars = engine.getSpectrum(64, t);
-        const bass = Math.min(1, (bars[1] + bars[2] + bars[3]) / 1.6);
-        const pal = palRef.current && palRef.current.length ? palRef.current : ['#1db954', '#8b5cf6', '#22d3ee'];
-        const theater = variant === 'theater';
-
-        ctx.clearRect(0, 0, w, h);
-        if (theater) {
-          ctx.fillStyle = '#020204';
-          ctx.fillRect(0, 0, w, h);
-        }
-
-        // Aura glow blobs tinted by the album palette
-        const blobs = theater ? 3 : 2;
-        for (let i = 0; i < blobs; i++) {
-          const cx = w * (0.18 + 0.32 * i) + Math.sin(t * 0.2 + i) * w * 0.05;
-          const cy = h * (0.36 + 0.16 * i) + Math.cos(t * 0.17 + i * 1.3) * h * 0.07;
-          const r = Math.max(w, h) * (0.32 + bass * 0.12);
-          const rg = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
-          rg.addColorStop(0, hexA(pal[i % 3], theater ? 0.36 : 0.18));
-          rg.addColorStop(1, hexA(pal[i % 3], 0));
-          ctx.fillStyle = rg;
-          ctx.beginPath();
-          ctx.arc(cx, cy, r, 0, Math.PI * 2);
-          ctx.fill();
-        }
-
-        // Interactive particle wave
-        ctx.globalCompositeOperation = 'lighter';
-        const count = theater ? 170 : 96;
-        for (let i = 0; i < count; i++) {
-          const phase = i / count;
-          const x = (phase * w + t * (14 + 22 * phase)) % w;
-          const bin = Math.min(63, Math.floor(phase * 64));
-          const amp = (theater ? 74 : 42) + bass * 92 + bars[bin] * 62;
-          const y =
-            h * (theater ? 0.56 : 0.6) +
-            Math.sin(phase * Math.PI * 4 + t * 0.9) * amp * 0.5 +
-            Math.sin(t * 0.55 + i * 0.7) * (theater ? 20 : 12);
-          const size = (theater ? 2.7 : 1.7) + bars[bin] * (theater ? 5.5 : 3.4);
-          ctx.fillStyle = hexA(pal[i % 3], 0.5);
-          ctx.beginPath();
-          ctx.arc(x, y, size, 0, Math.PI * 2);
-          ctx.fill();
-        }
-        ctx.globalCompositeOperation = 'source-over';
-
-        // 64-bar spectrum
-        const bw = w / 64;
-        const maxH = h * (theater ? 0.42 : 0.32);
-        const grad = ctx.createLinearGradient(0, h - maxH, 0, h);
-        grad.addColorStop(0, hexA(pal[2] || pal[0], 0.95));
-        grad.addColorStop(0.5, hexA(pal[0], 0.85));
-        grad.addColorStop(1, hexA(pal[1], 0.35));
-        ctx.fillStyle = grad;
-        ctx.globalAlpha = theater ? 0.95 : 0.55;
-        for (let i = 0; i < 64; i++) {
-          const bh = Math.max(1.5, bars[i] * maxH);
-          ctx.fillRect(i * bw + bw * 0.14, h - bh, Math.max(1, bw * 0.72), bh);
-        }
-        ctx.globalAlpha = 1;
-      } catch (err) {
-        // never let a canvas hiccup kill the loop
-      }
-    };
-    raf = requestAnimationFrame(draw);
-    return () => {
-      cancelAnimationFrame(raf);
-      window.removeEventListener('resize', resize);
-    };
-  }, [variant]);
-
-  return (
-    <canvas
-      ref={ref}
-      aria-hidden="true"
-      className={
-        variant === 'theater'
-          ? 'absolute inset-0 h-full w-full'
-          : 'pointer-events-none fixed inset-0 -z-10 h-full w-full'
-      }
-    />
-  );
+function fitCanvas(canvas, dprCap = 2) {
+  const dpr = Math.min(dprCap, window.devicePixelRatio || 1);
+  const w = Math.max(1, canvas.clientWidth);
+  const h = Math.max(1, canvas.clientHeight);
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+  }
+  return { w, h, dpr };
 }
 
-export function TheaterOverlay({ track, palette, playing, onClose }) {
+/** Compact 48-bar live spectrum used in the docked player. */
+export function MiniSpectrum({ bars = 24, className = '', height = 28 }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    const canvas = ref.current;
+    if (!canvas) return undefined;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return undefined;
+    let raf = 0;
+    let tick = 0;
+    let colors = cssAccents();
+    const draw = () => {
+      raf = requestAnimationFrame(draw);
+      tick += 1;
+      if (tick % 60 === 0) colors = cssAccents();
+      const { w, h, dpr } = fitCanvas(canvas, 2);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+      let data = [];
+      try {
+        data = engine.getSpectrum(bars) || [];
+      } catch (err) {
+        data = [];
+      }
+      const bw = w / bars;
+      for (let i = 0; i < bars; i += 1) {
+        const v = Math.max(0.04, Math.min(1, Number(data[i]) || 0));
+        const bh = v * (h - 3) + 2;
+        ctx.fillStyle = i > bars * 0.68 ? colors[0] : colors[1];
+        ctx.globalAlpha = 0.35 + v * 0.65;
+        const x = i * bw;
+        const y = h - bh;
+        const r = Math.min(2, bw * 0.35);
+        ctx.beginPath();
+        if (ctx.roundRect) ctx.roundRect(x + 0.6, y, Math.max(1, bw - 1.2), bh, r);
+        else ctx.rect(x + 0.6, y, Math.max(1, bw - 1.2), bh);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    };
+    draw();
+    return () => cancelAnimationFrame(raf);
+  }, [bars]);
+
+  return <canvas ref={ref} className={className} style={{ height, width: '100%', display: 'block' }} aria-hidden="true" />;
+}
+
+/** Full-screen Aura Theater 3D visualizer. */
+export default function AuraTheater({ open, track, onClose, registerCanvas, videoRecOn = false, onVideoRec }) {
+  const ref = useRef(null);
+  const stateRef = useRef(null);
+
+  useEffect(() => {
+    if (!open) {
+      if (registerCanvas) registerCanvas(null);
+      return undefined;
+    }
+    const canvas = ref.current;
+    if (registerCanvas) registerCanvas(canvas);
+    if (!canvas) return undefined;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return undefined;
+
+    // Particle tunnel state
+    const N = 210;
+    const parts = [];
+    for (let i = 0; i < N; i += 1) {
+      parts.push({
+        a: Math.random() * Math.PI * 2,
+        r: 0.42 + Math.random() * 0.58,
+        z: 0.3 + Math.random() * 3.7,
+        sp: 0.55 + Math.random() * 0.8,
+        tone: i % 3,
+        size: 1.2 + Math.random() * 2.4,
+      });
+    }
+    let art = null;
+    let artUrl = '';
+    const artUrlNow = track?.art || '';
+    if (artUrlNow && artUrlNow !== artUrl) {
+      artUrl = artUrlNow;
+      try {
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = () => {
+          art = img;
+        };
+        img.onerror = () => {
+          art = null;
+        };
+        img.src = artUrlNow;
+      } catch (err) {
+        art = null;
+      }
+    }
+    stateRef.current = { t: 0, raf: 0 };
+    let last = performance.now();
+
+    const draw = (now) => {
+      stateRef.current.raf = requestAnimationFrame(draw);
+      const dt = Math.min(0.05, (now - last) / 1000 || 0.016);
+      last = now;
+      stateRef.current.t += dt;
+      const { w, h, dpr } = fitCanvas(canvas, 2);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const st = stateRef.current;
+      const [c1, c2, c3] = st.colors || (st.colors = cssAccents());
+      let spec = [];
+      let wave = null;
+      try {
+        spec = engine.getSpectrum(48) || [];
+        wave = engine.getWave(256);
+      } catch (err) {}
+      const bass = Math.max(...(spec.slice(0, 7) || [0]), 0);
+      const energy = spec.length ? spec.reduce((a, b) => a + b, 0) / spec.length : 0;
+
+      // Background
+      const g = ctx.createRadialGradient(w / 2, h * 0.46, 10, w / 2, h * 0.5, Math.max(w, h) * 0.78);
+      g.addColorStop(0, '#141923');
+      g.addColorStop(0.55, '#0b0d12');
+      g.addColorStop(1, '#020203');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, w, h);
+
+      // 3D particle tunnel
+      const cx = w / 2;
+      const cy = h * 0.48;
+      const focal = Math.min(w, h) * (0.62 + bass * 0.2);
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      const tones = [c1, c2, c3];
+      for (const p of parts) {
+        p.z -= dt * (0.6 + energy * 2.4) * p.sp;
+        if (p.z < 0.3) {
+          p.z = 4.0;
+          p.a = Math.random() * Math.PI * 2;
+        }
+        p.a += dt * 0.06;
+        const X = Math.cos(p.a) * p.r * 1.1;
+        const Y = Math.sin(p.a) * p.r * 1.1;
+        const persp = focal / p.z;
+        const px = cx + X * persp * 0.55;
+        const py = cy + Y * persp * 0.55;
+        if (px < -40 || px > w + 40 || py < -40 || py > h + 40) continue;
+        const fade = Math.max(0, 1 - p.z / 4);
+        const sz = Math.max(0.6, (p.size * fade * (1.2 + bass)) * 0.95);
+        ctx.globalAlpha = Math.min(1, fade * (0.55 + energy * 0.7));
+        ctx.fillStyle = tones[p.tone];
+        ctx.beginPath();
+        ctx.arc(px, py, sz, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+      ctx.globalAlpha = 1;
+
+      // Pulsing halo behind art
+      const ringR = Math.min(w, h) * (0.2 + bass * 0.025);
+      const halo = ctx.createRadialGradient(cx, cy, ringR * 0.7, cx, cy, ringR * 1.9);
+      halo.addColorStop(0, c1 + '33');
+      halo.addColorStop(1, 'transparent');
+      ctx.fillStyle = halo;
+      ctx.fillRect(cx - ringR * 2, cy - ringR * 2, ringR * 4, ringR * 4);
+
+      // Center album art inside a spinning ring
+      const artSize = Math.min(w, h) * 0.36;
+      const ax = cx - artSize / 2;
+      const ay = cy - artSize / 2;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(st.t * 0.12);
+      ctx.strokeStyle = c1;
+      ctx.globalAlpha = 0.55 + bass * 0.4;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, artSize / 2 + 12, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+      if (art) {
+        try {
+          ctx.save();
+          if (ctx.roundRect) {
+            ctx.beginPath();
+            ctx.roundRect(ax, ay, artSize, artSize, 20);
+            ctx.clip();
+          }
+          ctx.drawImage(art, ax, ay, artSize, artSize);
+          ctx.restore();
+        } catch (err) {}
+      } else {
+        ctx.fillStyle = '#181818';
+        if (ctx.roundRect) {
+          ctx.beginPath();
+          ctx.roundRect(ax, ay, artSize, artSize, 20);
+          ctx.fill();
+        } else ctx.fillRect(ax, ay, artSize, artSize);
+      }
+      // Art border
+      ctx.strokeStyle = c1 + '88';
+      ctx.lineWidth = 1.5;
+      if (ctx.roundRect) {
+        ctx.beginPath();
+        ctx.roundRect(ax, ay, artSize, artSize, 20);
+        ctx.stroke();
+      }
+
+      // Oscilloscope wave across the middle-lower band
+      if (wave && wave.length) {
+        ctx.save();
+        ctx.strokeStyle = c2;
+        ctx.lineWidth = 2;
+        ctx.globalAlpha = 0.85;
+        ctx.shadowBlur = 14;
+        ctx.shadowColor = c1;
+        ctx.beginPath();
+        const midY = h * 0.79;
+        const amp = h * 0.07;
+        const n = wave.length;
+        const cols = Math.min(280, Math.floor(w / 4));
+        for (let i = 0; i < cols; i += 1) {
+          const idx = Math.floor((i / cols) * n);
+          const x = (i / (cols - 1)) * w;
+          const y = midY + (Number(wave[idx]) || 0) * amp;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Spectrum bars along the bottom (mirrored)
+      if (spec && spec.length) {
+        const bw = w / spec.length;
+        ctx.save();
+        for (let i = 0; i < spec.length; i += 1) {
+          const v = Math.max(0.03, Math.min(1, spec[i] || 0));
+          const bh = v * h * 0.26;
+          const x = i * bw;
+          const grd = ctx.createLinearGradient(0, h, 0, h - bh - 20);
+          grd.addColorStop(0, c1);
+          grd.addColorStop(1, c2);
+          ctx.fillStyle = grd;
+          ctx.globalAlpha = 0.55;
+          ctx.fillRect(x + 1, h - bh, Math.max(1, bw - 2), bh);
+          ctx.globalAlpha = 0.14;
+          ctx.fillRect(x + 1, h, Math.max(1, bw - 2), bh * 0.35);
+        }
+        ctx.restore();
+      }
+
+      // Vignette
+      const vg = ctx.createLinearGradient(0, 0, 0, h);
+      vg.addColorStop(0, 'rgba(0,0,0,0.6)');
+      vg.addColorStop(0.18, 'rgba(0,0,0,0)');
+      vg.addColorStop(0.75, 'rgba(0,0,0,0)');
+      vg.addColorStop(1, 'rgba(0,0,0,0.68)');
+      ctx.fillStyle = vg;
+      ctx.fillRect(0, 0, w, h);
+    };
+    stateRef.current.raf = requestAnimationFrame(draw);
+    return () => {
+      cancelAnimationFrame(stateRef.current?.raf || 0);
+      if (registerCanvas) registerCanvas(null);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKey = (e) => {
+      if (e.key === 'Escape') onClose && onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
   return (
-    <div className="fixed inset-0 z-[90] flex flex-col bg-[#020204]">
-      <AuraCanvas palette={palette} variant="theater" />
-
-      <div className="relative z-10 flex items-center justify-between px-5 py-4 sm:px-10">
-        <div className="flex items-center gap-3">
-          <span className="grid h-9 w-9 place-items-center rounded-full bg-gradient-to-br from-[#1db954] to-[#8b5cf6] text-sm font-black text-black">
-            SV
-          </span>
-          <div>
-            <p className="text-[11px] font-bold uppercase tracking-[0.28em] text-zinc-400">Aura Theater</p>
-            <p className="text-sm font-bold text-white">
-              {playing ? 'Live reactive visualizer' : 'Visualizer idle — press play'}
-            </p>
-          </div>
+    <div className="fixed inset-0 z-[85] bg-black" data-testid="aura-theater">
+      <canvas ref={ref} className="h-full w-full" />
+      <div className="pointer-events-none absolute inset-x-0 top-0 flex items-start justify-between gap-3 p-4 sm:p-6">
+        <div className="min-w-0">
+          <p className="text-[10px] font-bold uppercase tracking-[0.24em] text-[var(--accent)]">Aura Theater · 3D Omniverse</p>
+          <h2 className="mt-1 max-w-[70vw] truncate text-xl font-extrabold text-white sm:text-3xl">{track?.title || 'Nothing playing'}</h2>
+          <p className="text-sm text-white/60">{track?.artist || 'Pick a track and press Play'}</p>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          className="glass-strong rounded-full px-4 py-2 text-xs font-bold text-white transition hover:bg-white/10"
-        >
-          Exit Theater ✕
-        </button>
-      </div>
-
-      <div className="relative z-10 flex flex-1 flex-col items-center justify-center gap-6 px-5 pb-10 sm:flex-row sm:gap-12 sm:px-12">
-        {track && (
-          <div className="relative shrink-0">
-            <div className="absolute -inset-6 rounded-[2rem] bg-gradient-to-br from-[#1db954]/30 via-[#22d3ee]/20 to-[#8b5cf6]/30 blur-3xl" />
-            {track.art ? (
-              <img
-                src={track.art}
-                alt={track.title + ' cover art'}
-                width="600"
-                height="600"
-                className="floaty relative aspect-square w-[min(68vw,46vh)] rounded-3xl object-cover shadow-[0_30px_120px_-20px_rgba(0,0,0,0.9)] sm:w-[min(36vw,52vh)]"
-              />
-            ) : (
-              <div className="relative grid aspect-square w-[min(68vw,46vh)] place-items-center rounded-3xl bg-[#0d0d12] text-6xl">
-                ♫
-              </div>
-            )}
-          </div>
-        )}
-
-        <div className="max-w-lg text-center sm:text-left">
-          <p className="text-[11px] font-bold uppercase tracking-[0.3em] text-[#22d3ee]">
-            {track ? track.genre : 'SpotVibe'} · {track?.year || '—'}
-          </p>
-          <h2 className="mt-2 text-3xl font-black leading-tight text-white sm:text-5xl">
-            {track ? track.title : 'Nothing playing'}
-          </h2>
-          <p className="mt-2 text-lg font-semibold text-zinc-300">{track ? track.artist : 'Pick a track to begin'}</p>
-          {track?.album && <p className="mt-1 text-sm text-zinc-500">{track.album}</p>}
-
-          <div className="mt-6 flex flex-wrap justify-center gap-2 sm:justify-start">
-            {track?.profiles?.map((p) => (
-              <span
-                key={p}
-                className="rounded-full border border-white/10 bg-white/[0.04] px-3 py-1 text-[11px] font-semibold uppercase tracking-wide text-zinc-300"
-              >
-                {p}
-              </span>
-            ))}
-          </div>
-
-          <p className="mt-8 text-xs leading-relaxed text-zinc-500">
-            64-bar spectrum · album color sync · particle wave. Drag the FX rack sliders while watching
-            the response — the bars are driven by the live Web Audio analyser.
-          </p>
+        <div className="pointer-events-auto flex items-center gap-2">
+          {onVideoRec ? (
+            <Btn tone={videoRecOn ? 'danger' : 'card'} onClick={onVideoRec} title="Record the visualizer + master audio to .webm">
+              <Icon name="film" size={14} />
+              {videoRecOn ? 'Stop Rec' : 'REC Video'}
+            </Btn>
+          ) : null}
+          <Btn tone="card" onClick={onClose} title="Exit Aura Theater (Esc)">
+            <Icon name="close" size={14} />
+            Exit
+          </Btn>
         </div>
       </div>
+      <p className="pointer-events-none absolute bottom-4 left-0 right-0 text-center text-[11px] font-medium text-white/40">
+        Audio-reactive particle tunnel · oscilloscope · 48-bar spectrum · Esc to exit
+      </p>
     </div>
   );
 }

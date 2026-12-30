@@ -1,553 +1,424 @@
-import React, { useState } from 'react';
-import { SPEED_MODES, EQ_BANDS, CHOP_KEYS } from '../lib/audioEngine.js';
-import engine from '../lib/audioEngine.js';
-import TurntableArt from './TurntableArt.jsx';
-import { fmtTime } from './ui.jsx';
+// Docked Spotify bottom player + Pro Mastering Audio FX rack + vinyl scratch
+// cover + Loop A/B + 8-pad chop. Manual playback only; nothing here autoplays.
 
-function FxRack({ fx, onFx, onClose }) {
-  const setEq = (i, v) => {
-    const next = fx.eq.slice();
-    next[i] = Number(v);
-    onFx({ eq: next });
-  };
+import React, { useCallback, useRef } from 'react';
+import { Badge, Btn, Icon, Pill, clamp, cx, fmtTime } from './ui.jsx';
+import { MiniSpectrum } from './Visualizer.jsx';
+import { EQ_BANDS } from '../lib/audioEngine.js';
 
+const CHOP_KEYS = ['Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I'];
+
+function Range({ value, min, max, step, onChange, className = '', title, ariaLabel }) {
   return (
-    <div className="glass-strong mx-2 mb-2 max-h-[46vh] overflow-y-auto rounded-2xl border border-white/10 p-4 sm:mx-4">
-      <div className="mb-3 flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <span className="text-sm font-black tracking-wide text-white">🎛 Pro Mastering &amp; Stem FX Rack</span>
-          <span className="hidden rounded-full bg-[#1db954]/15 px-2 py-0.5 text-[10px] font-bold text-[#1db954] sm:inline">
-            live Web Audio chain
-          </span>
-        </div>
-        <button
-          type="button"
-          onClick={onClose}
-          className="rounded-full bg-white/5 px-3 py-1 text-[11px] font-bold text-zinc-300 hover:bg-white/10 hover:text-white"
-        >
-          Hide ✕
-        </button>
-      </div>
-
-      <div className="grid gap-4 lg:grid-cols-3">
-        {/* Focus switch + toggles */}
-        <div className="space-y-3">
-          <div>
-            <p className="mb-1.5 text-[10px] font-bold uppercase tracking-[0.18em] text-zinc-500">Stem Focus</p>
-            <div className="flex gap-1.5">
-              {[
-                { id: 'full', label: 'Full Mix' },
-                { id: 'vocal', label: 'Vocal Focus' },
-                { id: 'beat', label: 'Beat / Bass' },
-              ].map((f) => (
-                <button
-                  key={f.id}
-                  type="button"
-                  onClick={() => onFx({ focus: f.id })}
-                  className={
-                    'flex-1 rounded-lg px-2 py-2 text-[11px] font-bold transition ' +
-                    (fx.focus === f.id
-                      ? 'bg-gradient-to-r from-[#1db954] to-[#22d3ee] text-black'
-                      : 'bg-white/[0.05] text-zinc-300 hover:bg-white/10 hover:text-white')
-                  }
-                >
-                  {f.label}
-                </button>
-              ))}
-            </div>
-            <p className="mt-1 text-[10px] text-zinc-500">
-              Vocal = 1k–4kHz presence boost · Beat = sub + hi-hat lift with mid scoop
-            </p>
-          </div>
-
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={() => onFx({ spatial: !fx.spatial })}
-              className={
-                'flex-1 rounded-lg px-2 py-2 text-[11px] font-bold transition ' +
-                (fx.spatial
-                  ? 'bg-[#8b5cf6] text-white shadow-[0_0_18px_-4px_#8b5cf6]'
-                  : 'bg-white/[0.05] text-zinc-300 hover:bg-white/10')
-              }
-            >
-              8D Spatial {fx.spatial ? 'ON' : 'OFF'}
-            </button>
-            <button
-              type="button"
-              onClick={() => onFx({ tape: !fx.tape })}
-              className={
-                'flex-1 rounded-lg px-2 py-2 text-[11px] font-bold transition ' +
-                (fx.tape
-                  ? 'bg-[#d97706] text-black shadow-[0_0_18px_-4px_#d97706]'
-                  : 'bg-white/[0.05] text-zinc-300 hover:bg-white/10')
-              }
-            >
-              Tape &amp; Vinyl {fx.tape ? 'ON' : 'OFF'}
-            </button>
-          </div>
-        </div>
-
-        {/* Speed modes */}
-        <div>
-          <p className="mb-1.5 text-[10px] font-bold uppercase tracking-[0.18em] text-zinc-500">Speed &amp; Vibe</p>
-          <div className="grid grid-cols-2 gap-1.5">
-            {Object.values(SPEED_MODES).map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                onClick={() => onFx({ speed: m.id })}
-                className={
-                  'rounded-lg px-2 py-2 text-[11px] font-bold leading-tight transition ' +
-                  (fx.speed === m.id
-                    ? 'bg-gradient-to-r from-[#8b5cf6] to-[#22d3ee] text-black'
-                    : 'bg-white/[0.05] text-zinc-300 hover:bg-white/10 hover:text-white')
-                }
-              >
-                {m.label}
-                <span className="ml-1 text-[10px] opacity-70">{m.sub}</span>
-              </button>
-            ))}
-          </div>
-          <p className="mt-1 text-[10px] text-zinc-500">
-            Slowed + Reverb adds stereo echo; Chopped drops to 0.74x; Nightcore pushes 1.20x.
-          </p>
-        </div>
-
-        {/* Sub-bass */}
-        <div className="space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-[10px] font-bold uppercase tracking-[0.18em] text-zinc-500">Sub-Bass 80Hz</span>
-            <span className="text-xs font-bold text-[#1db954]">+{fx.subBass.toFixed(0)} dB</span>
-          </div>
-          <input
-            type="range"
-            min="0"
-            max="15"
-            step="1"
-            value={fx.subBass}
-            onChange={(e) => onFx({ subBass: Number(e.target.value) })}
-            aria-label="Sub-bass boost"
-            className="w-full"
-          />
-          <p className="text-[10px] text-zinc-500">0 dB → +15 dB low-end shelf at 80Hz.</p>
-
-          {/* PRIME DJ FX: sidechain pump, hold stutter, custom speed */}
-          <div className="mt-3 space-y-2 border-t border-white/10 pt-3">
-            <button
-              type="button"
-              onClick={() => onFx({ sidechain: !fx.sidechain })}
-              className={
-                'w-full rounded-lg px-2 py-2 text-[11px] font-bold transition ' +
-                (fx.sidechain
-                  ? 'bg-gradient-to-r from-[#f97316] to-[#8b5cf6] text-white'
-                  : 'bg-white/[0.05] text-zinc-300 hover:bg-white/10')
-              }
-            >
-              Sidechain Kick Pump {fx.sidechain ? 'ON' : 'OFF'}
-            </button>
-            <div className="flex gap-1.5">
-              {[
-                { id: '8', label: 'Stutter 1/8' },
-                { id: '16', label: 'Stutter 1/16' },
-              ].map((s) => (
-                <button
-                  key={s.id}
-                  type="button"
-                  onPointerDown={() => engine.startStutter(s.id)}
-                  onPointerUp={() => engine.stopStutter()}
-                  onPointerLeave={() => engine.stopStutter()}
-                  onPointerCancel={() => engine.stopStutter()}
-                  className="flex-1 touch-none select-none rounded-lg bg-white/[0.05] px-2 py-2 text-[11px] font-bold text-zinc-200 transition hover:bg-[#22d3ee]/25 active:bg-[#22d3ee] active:text-black"
-                >
-                  ⚡ {s.label}
-                </button>
-              ))}
-            </div>
-            <div>
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="font-bold text-zinc-300">Custom Speed</span>
-                <span className="font-bold text-[#22d3ee]">
-                  {(fx.speed === 'custom' ? fx.customRate || 1 : 1).toFixed(2)}x
-                </span>
-              </div>
-              <input
-                type="range"
-                min="0.65"
-                max="1.35"
-                step="0.01"
-                aria-label="Custom playback speed"
-                value={fx.speed === 'custom' ? fx.customRate || 1 : 1}
-                onChange={(e) => onFx({ speed: 'custom', customRate: Number(e.target.value) })}
-                className="w-full"
-              />
-              <p className="text-[10px] text-zinc-500">Hold a stutter pad for beat-repeat · drag 0.65x → 1.35x.</p>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* 5-band EQ */}
-      <div className="mt-4">
-        <p className="mb-2 text-[10px] font-bold uppercase tracking-[0.18em] text-zinc-500">5-Band Graphic EQ</p>
-        <div className="grid grid-cols-5 gap-3">
-          {EQ_BANDS.map((b, i) => (
-            <div key={b.freq} className="flex flex-col items-center gap-1.5">
-              <span className="text-[10px] font-bold text-zinc-400">
-                {fx.eq[i] > 0 ? '+' : ''}
-                {fx.eq[i]}dB
-              </span>
-              <input
-                type="range"
-                min="-12"
-                max="12"
-                step="1"
-                value={fx.eq[i]}
-                onChange={(e) => setEq(i, e.target.value)}
-                aria-label={'EQ ' + b.label + ' Hz'}
-                className="w-full"
-                style={{ writingMode: 'horizontal-tb' }}
-              />
-              <span className="text-[11px] font-semibold text-zinc-300">{b.label}Hz</span>
-            </div>
-          ))}
-        </div>
-      </div>
-    </div>
+    <input
+      type="range"
+      className={cx('rng', className)}
+      value={value}
+      min={min}
+      max={max}
+      step={step}
+      title={title}
+      aria-label={ariaLabel || title}
+      onChange={(e) => onChange(Number(e.target.value))}
+    />
   );
 }
 
 export default function PlayerBar({
   track,
-  playing,
-  time,
-  duration,
-  onToggle,
+  isPlaying = false,
+  onTogglePlay,
+  currentTime = 0,
+  duration = 0,
   onSeek,
+  fx,
+  setFx,
+  fxOpen,
+  setFxOpen,
+  autoNext = false,
+  setAutoNext,
   onNext,
   onPrev,
-  hasNext,
-  hasPrev,
   loopA,
   loopB,
-  loopActive,
-  onSetA,
-  onSetB,
-  onToggleLoop,
-  onClearLoop,
+  setLoopA,
+  setLoopB,
+  clearLoops,
   chopOn,
-  onToggleChop,
-  onChop,
-  chopSegments,
-  fx,
-  onFx,
-  onOpenTheater,
-  onOpenBeatLab,
-  onOpenVault,
-  onDig,
-  onSendDeck,
-  beatOpen,
-  vaultOpen,
-  onBend,
-  onBrake,
+  setChopOn,
+  chopPad,
+  onChopPad,
+  onScratch,
+  onScratchEnd,
+  onTheater,
+  liked = false,
+  onLike,
+  inCrate = false,
+  onCrate,
+  queueCount = 0,
 }) {
-  const [fxOpen, setFxOpen] = useState(false);
-  const dur = duration > 0 ? duration : 30;
-  const pct = Math.max(0, Math.min(100, (time / dur) * 100));
+  const artRef = useRef(null);
+  const dragRef = useRef({ down: false, lastX: 0 });
+  const scrubRef = useRef(null);
 
-  const seekFromEvent = (e) => {
+  const patchFx = useCallback((p) => setFx((f) => ({ ...f, ...p })), [setFx]);
+  const patchEq = useCallback(
+    (i, v) =>
+      setFx((f) => {
+        const eq = Array.isArray(f.eq) ? f.eq.slice(0, 5) : [0, 0, 0, 0, 0];
+        while (eq.length < 5) eq.push(0);
+        eq[i] = v;
+        return { ...f, eq };
+      }),
+    [setFx]
+  );
+
+  /* Vinyl scratch: horizontal drag over spinning cover bends playback rate. */
+  const onArtDown = (e) => {
+    dragRef.current = { down: true, lastX: e.clientX };
     try {
-      const rect = e.currentTarget.getBoundingClientRect();
-      const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-      onSeek(ratio * dur);
+      e.currentTarget.setPointerCapture(e.pointerId);
     } catch (err) {}
   };
+  const onArtMove = (e) => {
+    if (!dragRef.current.down) return;
+    const dx = e.clientX - dragRef.current.lastX;
+    dragRef.current.lastX = e.clientX;
+    if (Math.abs(dx) > 0 && onScratch) onScratch(dx);
+  };
+  const onArtUp = (e) => {
+    if (!dragRef.current.down) return;
+    dragRef.current.down = false;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch (err) {}
+    if (onScratchEnd) onScratchEnd();
+  };
 
-  const marker = (t) => (t == null ? null : Math.max(0, Math.min(100, (t / dur) * 100)));
-  const activeSeg = chopOn ? Math.min(7, Math.floor((time / dur) * 8)) : -1;
+  const seekFromEvent = (e) => {
+    const el = scrubRef.current;
+    if (!el || !duration) return;
+    const rect = el.getBoundingClientRect();
+    const frac = clamp((e.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
+    if (onSeek) onSeek(frac * duration);
+  };
+
+  const onScrubDown = (e) => {
+    seekFromEvent(e);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch (err) {}
+  };
+  const onScrubMove = (e) => {
+    if (e.buttons !== 1) return;
+    seekFromEvent(e);
+  };
+
+  const hasTrack = !!track;
+  const progress = duration > 0 ? clamp(currentTime / duration, 0, 1) : 0;
 
   return (
-    <div className="fixed inset-x-0 bottom-0 z-50">
-      {/* Chop pads */}
-      {chopOn && (
-        <div className="glass-strong mx-2 mb-2 rounded-2xl border border-[#22d3ee]/25 p-3 sm:mx-4">
-          <div className="mb-2 flex items-center justify-between">
-            <span className="text-xs font-black tracking-wide text-[#22d3ee]">
-              ✂ 8-Pad Sample Chopper — keys Q W E R T Y U I
-            </span>
-            <span className="hidden text-[10px] text-zinc-500 sm:inline">
-              Each pad jumps to one slice of the 30s preview
-            </span>
-          </div>
-          <div className="grid grid-cols-4 gap-2 sm:grid-cols-8">
-            {chopSegments.map((seg, i) => (
+    <div className="fixed inset-x-0 bottom-0 z-40">
+      {/* Chop 8-pad tray */}
+      {chopOn ? (
+        <div className="border-t border-white/8 bg-[#141414]/95 px-3 py-2 backdrop-blur-xl">
+          <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-1.5">
+            <span className="mr-1 text-[10px] font-bold uppercase tracking-[0.16em] text-white/40">Chop Track · 8 Pads</span>
+            {CHOP_KEYS.map((k, i) => (
               <button
-                key={i}
+                key={k}
                 type="button"
-                onClick={() => onChop(i)}
-                className={
-                  'group rounded-xl border px-1.5 py-2.5 text-center transition-all duration-150 active:scale-95 ' +
-                  (activeSeg === i
-                    ? 'border-[#22d3ee] bg-gradient-to-br from-[#1db954] to-[#22d3ee] text-black'
-                    : 'border-white/10 bg-white/[0.04] text-zinc-300 hover:border-[#22d3ee]/60 hover:text-white')
-                }
+                onClick={() => onChopPad && onChopPad(i)}
+                title={`Stab slice ${i + 1} (key ${k})`}
+                className={cx(
+                  'chop-pad flex-1 min-w-[52px] rounded-lg border px-2 py-2 text-[11px] font-black tracking-wider transition active:scale-95',
+                  chopPad === i
+                    ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-ink)]'
+                    : 'border-white/10 bg-[#242424] text-white/75 hover:border-[var(--accent)]/50 hover:text-white'
+                )}
               >
-                <span className="block text-sm font-black">{CHOP_KEYS[i]}</span>
-                <span className="mt-0.5 block text-[10px] font-semibold opacity-80">
-                  {fmtTime(seg.start)}–{fmtTime(seg.end)}
-                </span>
+                {k}
+                <span className="ml-1 text-[9px] font-semibold opacity-60">S{i + 1}</span>
               </button>
             ))}
           </div>
         </div>
-      )}
+      ) : null}
 
-      {/* FX rack */}
-      {fxOpen && <FxRack fx={fx} onFx={onFx} onClose={() => setFxOpen(false)} />}
+      {/* FX Rack */}
+      {fxOpen ? (
+        <div className="max-h-[46vh] overflow-y-auto border-t border-white/8 bg-[#181818]/97 px-3 py-3 backdrop-blur-xl">
+          <div className="mx-auto grid max-w-6xl gap-3 lg:grid-cols-3">
+            {/* Vocal / Beat focus */}
+            <div className="rounded-xl border border-white/5 bg-[#121212] p-3">
+              <p className="mb-2 text-[10px] font-bold uppercase tracking-[0.16em] text-white/40">Vocal / Beat Focus</p>
+              <div className="flex flex-wrap gap-1.5">
+                <Pill active={fx.focus === 'full'} onClick={() => patchFx({ focus: 'full' })}>
+                  Full Mix
+                </Pill>
+                <Pill active={fx.focus === 'vocal'} onClick={() => patchFx({ focus: 'vocal' })}>
+                  Vocal Focus
+                </Pill>
+                <Pill active={fx.focus === 'beat'} onClick={() => patchFx({ focus: 'beat' })}>
+                  Beat / Bass Focus
+                </Pill>
+              </div>
 
-      {/* Main bar */}
-      <div className="glass-strong border-t border-white/10 px-2 pb-2 pt-2 sm:px-4">
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-4">
-          {/* Track identity */}
-          <div className="flex min-w-0 items-center gap-3 sm:w-[26%]">
-            <TurntableArt
-              track={track}
-              playing={playing}
-              time={time}
-              duration={dur}
-              onScrub={onSeek}
-              onBend={onBend}
-              onBrake={onBrake}
-              size="h-14 w-14 rounded-xl sm:h-16 sm:w-16"
-            />
-            <div className="min-w-0">
-              <p className="truncate text-sm font-bold text-white">
-                {track ? track.title : 'Nothing playing yet'}
-              </p>
-              <p className="truncate text-xs text-zinc-400">
-                {track ? track.artist + (track.year ? ' · ' + track.year : '') : 'Search a vibe or hit Roulette'}
-              </p>
-              {track && (
-                <button
-                  type="button"
-                  onClick={() => onDig(track)}
-                  className="mt-0.5 text-[10px] font-bold text-[#22d3ee] hover:underline"
-                >
-                  Dig Deeper →
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* Transport + progress */}
-          <div className="flex flex-1 flex-col gap-1.5">
-            <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={onPrev}
-                disabled={!hasPrev}
-                aria-label="Previous track"
-                className="rounded-full bg-white/[0.06] px-2.5 py-1.5 text-xs text-zinc-300 transition hover:bg-white/15 disabled:opacity-30"
-              >
-                ⏮
-              </button>
-              <button
-                type="button"
-                onClick={onToggle}
-                aria-label={playing ? 'Pause' : 'Play'}
-                className="grid h-11 w-11 place-items-center rounded-full bg-gradient-to-br from-[#1db954] to-[#22d3ee] text-black shadow-[0_0_24px_-6px_#1db954] transition hover:scale-105 active:scale-95"
-              >
-                {playing ? (
-                  <span className="flex gap-[3px]">
-                    <span className="h-4 w-[3px] rounded bg-black" />
-                    <span className="h-4 w-[3px] rounded bg-black" />
+              <div className="mt-3">
+                <div className="flex items-center justify-between text-[11.5px] font-semibold text-white/65">
+                  <span>
+                    <Icon name="fx" size={11} className="mr-1 -mt-0.5 inline" />
+                    Sub-Bass Boost · 80Hz
                   </span>
-                ) : (
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" className="translate-x-[1px]">
-                    <path d="M8 5v14l11-7z" />
-                  </svg>
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={onNext}
-                disabled={!hasNext}
-                aria-label="Next track"
-                className="rounded-full bg-white/[0.06] px-2.5 py-1.5 text-xs text-zinc-300 transition hover:bg-white/15 disabled:opacity-30"
-              >
-                ⏭
-              </button>
+                  <Badge tone="accent">+{Number(fx.subBass) || 0} dB</Badge>
+                </div>
+                <Range value={Number(fx.subBass) || 0} min={0} max={15} step={0.5} onChange={(v) => patchFx({ subBass: v })} title="Sub-bass boost at 80Hz (0 to +15dB)" className="mt-1 w-full" />
+              </div>
 
-              <span className="ml-1 text-[11px] font-semibold tabular-nums text-zinc-400">
-                {fmtTime(time)} / {fmtTime(dur)}
-              </span>
-
-              {/* Loop A/B */}
-              <div className="ml-auto flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={onSetA}
-                  className="rounded-lg bg-[#22d3ee]/15 px-2 py-1 text-[11px] font-bold text-[#22d3ee] transition hover:bg-[#22d3ee]/25"
-                >
-                  Set Loop A
-                </button>
-                <button
-                  type="button"
-                  onClick={onSetB}
-                  className="rounded-lg bg-[#8b5cf6]/15 px-2 py-1 text-[11px] font-bold text-[#c4b5fd] transition hover:bg-[#8b5cf6]/25"
-                >
-                  Set Loop B
-                </button>
-                <button
-                  type="button"
-                  onClick={onToggleLoop}
-                  disabled={loopA == null || loopB == null}
-                  className={
-                    'rounded-lg px-2 py-1 text-[11px] font-bold transition disabled:opacity-30 ' +
-                    (loopActive
-                      ? 'bg-[#1db954] text-black'
-                      : 'bg-white/[0.06] text-zinc-300 hover:bg-white/15')
-                  }
-                >
-                  {loopActive ? '🔁 Looping' : '🔁 Loop A→B'}
-                </button>
-                {(loopA != null || loopB != null) && (
-                  <button
-                    type="button"
-                    onClick={onClearLoop}
-                    className="rounded-lg bg-white/[0.06] px-2 py-1 text-[11px] font-bold text-zinc-400 transition hover:bg-white/15 hover:text-white"
-                  >
-                    Clear
-                  </button>
-                )}
+              <div className="mt-3">
+                <p className="mb-1.5 text-[10px] font-bold uppercase tracking-[0.16em] text-white/40">Speed FX</p>
+                <div className="flex flex-wrap gap-1.5">
+                  <Pill active={fx.speed === 'normal'} onClick={() => patchFx({ speed: 'normal' })}>
+                    Normal
+                  </Pill>
+                  <Pill active={fx.speed === 'slowed'} onClick={() => patchFx({ speed: 'slowed' })} title="0.84x + reverb + echo">
+                    Slowed + Reverb
+                  </Pill>
+                  <Pill active={fx.speed === 'chopped'} onClick={() => patchFx({ speed: 'chopped' })} title="0.74x slowed chop">
+                    Chopped
+                  </Pill>
+                  <Pill active={fx.speed === 'nightcore'} onClick={() => patchFx({ speed: 'nightcore' })} title="1.20x nightcore">
+                    Nightcore
+                  </Pill>
+                </div>
+              </div>
+              <div className="mt-3 flex flex-wrap gap-1.5">
+                <Pill active={!!fx.spatial} onClick={() => patchFx({ spatial: !fx.spatial })} title="Auto-panning 8D spatial panner">
+                  8D Spatial Panner
+                </Pill>
+                <Pill active={!!fx.vinyl} onClick={() => patchFx({ vinyl: !fx.vinyl })} title="Analog vinyl crackle bed">
+                  Analog Vinyl Crackle
+                </Pill>
               </div>
             </div>
 
-            {/* Progress with loop markers */}
-            <div
-              className="group relative h-2 w-full cursor-pointer rounded-full bg-white/10"
-              onClick={seekFromEvent}
-              role="slider"
-              aria-label="Seek"
-              aria-valuemin="0"
-              aria-valuemax={Math.round(dur)}
-              aria-valuenow={Math.round(time)}
-            >
-              <div
-                className="absolute inset-y-0 left-0 rounded-full bg-gradient-to-r from-[#1db954] via-[#22d3ee] to-[#8b5cf6]"
-                style={{ width: pct + '%' }}
-              />
-              {loopA != null && loopB != null && loopB > loopA && (
-                <div
-                  className="absolute inset-y-0 rounded-full bg-[#1db954]/25"
-                  style={{ left: marker(loopA) + '%', width: marker(loopB) - marker(loopA) + '%' }}
-                />
-              )}
-              {loopA != null && (
-                <div
-                  className="absolute -top-1 h-4 w-[2px] rounded bg-[#22d3ee]"
-                  style={{ left: marker(loopA) + '%' }}
-                  title={'Loop A · ' + fmtTime(loopA)}
-                />
-              )}
-              {loopB != null && (
-                <div
-                  className="absolute -top-1 h-4 w-[2px] rounded bg-[#8b5cf6]"
-                  style={{ left: marker(loopB) + '%' }}
-                  title={'Loop B · ' + fmtTime(loopB)}
-                />
-              )}
-              <div
-                className="absolute top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white opacity-0 shadow-lg transition group-hover:opacity-100"
-                style={{ left: pct + '%' }}
-              />
+            {/* 5-band EQ */}
+            <div className="rounded-xl border border-white/5 bg-[#121212] p-3">
+              <p className="mb-2 text-[10px] font-bold uppercase tracking-[0.16em] text-white/40">5-Band Mastering EQ</p>
+              <div className="flex items-end justify-between gap-2">
+                {EQ_BANDS.map((b, i) => (
+                  <div key={b.freq} className="flex flex-1 flex-col items-center gap-1">
+                    <span className="text-[10px] font-bold text-[var(--accent-2)]">{(Number(fx.eq?.[i]) || 0) > 0 ? '+' : ''}{Number(fx.eq?.[i]) || 0}dB</span>
+                    <Range value={Number(fx.eq?.[i]) || 0} min={-12} max={12} step={1} onChange={(v) => patchEq(i, v)} title={`${b.label} ${b.freq}Hz`} className="eq-range" />
+                    <span className="text-[9.5px] font-semibold text-white/45">{b.label}</span>
+                    <span className="text-[9px] text-white/25">{b.freq >= 1000 ? `${b.freq / 1000}k` : b.freq}</span>
+                  </div>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => patchFx({ eq: [0, 0, 0, 0, 0] })}
+                className="mt-2 rounded-full border border-white/10 px-2.5 py-1 text-[11px] font-semibold text-white/60 hover:text-white"
+              >
+                Reset EQ
+              </button>
             </div>
 
-            {(loopA != null || loopB != null) && (
-              <p className="text-[10px] font-semibold text-zinc-500">
-                A: {loopA != null ? fmtTime(loopA) : '—'} · B: {loopB != null ? fmtTime(loopB) : '—'}
-                {loopActive ? ' · looping' : ''}
+            {/* Live spectrum + how-to */}
+            <div className="rounded-xl border border-white/5 bg-[#121212] p-3">
+              <div className="mb-1 flex items-center justify-between">
+                <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-white/40">Live 48-Bar Spectrum</p>
+                <Badge tone="accent">Master Bus</Badge>
+              </div>
+              <MiniSpectrum bars={48} height={72} className="rounded-lg bg-black/40" />
+              <p className="mt-2 text-[10.5px] leading-relaxed text-white/40">
+                All FX route through one Web Audio master bus, so recordings capture the exact sound you hear. Drag the spinning cover art to scratch.
               </p>
-            )}
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Player bar */}
+      <div className="border-t border-white/10 bg-[#121212]/97 backdrop-blur-xl">
+        <div className="mx-auto grid max-w-6xl grid-cols-1 items-center gap-x-4 gap-y-2 px-3 py-2.5 md:grid-cols-[minmax(0,1fr)_minmax(0,2.1fr)_minmax(0,1fr)]">
+          {/* LEFT: art + meta */}
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="relative shrink-0">
+              <div
+                onPointerDown={onArtDown}
+                onPointerMove={onArtMove}
+                onPointerUp={onArtUp}
+                onPointerCancel={onArtUp}
+                title="Drag horizontally to scratch the record"
+                data-testid="vinyl-cover"
+                className={cx(
+                  'relative h-[54px] w-[54px] cursor-grab touch-none select-none overflow-hidden rounded-full border-2 border-black/60 shadow-lg',
+                  isPlaying ? 'vinyl-spin' : ''
+                )}
+              >
+                {track?.art ? (
+                  <img src={track.art} alt="" className="h-full w-full object-cover" draggable="false" />
+                ) : (
+                  <div className="flex h-full w-full items-center justify-center bg-[#242424] text-white/30">♪</div>
+                )}
+                <span className="absolute left-1/2 top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full border border-black/50 bg-[#121212]" />
+              </div>
+              <button
+                type="button"
+                onClick={onTheater}
+                title="Open full-screen Aura Theater visualizer"
+                className="absolute -bottom-1 -right-1 rounded-full border border-white/10 bg-[#242424] p-1 text-white/75 transition hover:bg-[var(--accent)] hover:text-[var(--accent-ink)]"
+              >
+                <Icon name="theater" size={11} />
+              </button>
+            </div>
+            <div className="min-w-0">
+              <p className="truncate text-[13px] font-bold text-white" data-testid="now-playing-title">
+                {track?.title || 'Nothing playing'}
+              </p>
+              <p className="truncate text-[11.5px] text-white/55">{track?.artist || 'Press Play on any track — zero autoplay'}</p>
+              {track ? (
+                <div className="mt-1 flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => onLike && onLike(track)}
+                    title={liked ? 'Remove from Liked Songs' : 'Add to Liked Songs'}
+                    className={cx('text-[15px] leading-none transition', liked ? 'text-[var(--accent)]' : 'text-white/45 hover:text-white')}
+                  >
+                    {liked ? '♥' : '♡'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onCrate && onCrate(track)}
+                    title={inCrate ? 'Remove from crate' : 'Add to crate'}
+                    className={cx('text-[10.5px] font-bold transition', inCrate ? 'text-[var(--accent-2)]' : 'text-white/45 hover:text-white')}
+                  >
+                    {inCrate ? '✓ In Crate' : '+ Crate'}
+                  </button>
+                  {track.bpm ? <span className="text-[10px] font-semibold text-white/35">{track.bpm} BPM · {track.camelot}</span> : null}
+                </div>
+              ) : null}
+            </div>
           </div>
 
-          {/* Right-side tools */}
-          <div className="flex shrink-0 flex-wrap items-center gap-1.5 sm:justify-end">
-            <button
-              type="button"
+          {/* CENTER: transport + scrubber + loops */}
+          <div className="flex flex-col gap-1.5">
+            <div className="flex items-center justify-center gap-2">
+              <Btn tone="ghost" onClick={onPrev} title="Previous track" disabled={!hasTrack}>
+                ⏮
+              </Btn>
+              <button
+                type="button"
+                onClick={onTogglePlay}
+                disabled={!hasTrack}
+                title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
+                aria-label={isPlaying ? 'Pause' : 'Play'}
+                data-testid="player-play-toggle"
+                className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-ink)] shadow-[0_0_22px_-6px_var(--accent)] transition hover:scale-105 active:scale-95 disabled:opacity-40"
+              >
+                <Icon name={isPlaying ? 'pause' : 'play'} size={18} />
+              </button>
+              <Btn tone="ghost" onClick={onNext} title="Next track" disabled={!hasTrack}>
+                ⏭
+              </Btn>
+
+              <span className="mx-1 hidden h-5 w-px bg-white/10 sm:block" />
+
+              <Pill
+                active={autoNext}
+                onClick={() => setAutoNext((v) => !v)}
+                title="Auto-Play Next is OFF by default — turn on only if you want hands-free playback"
+                className="!text-[10.5px]"
+              >
+                Auto-Play Next: {autoNext ? 'ON' : 'OFF'}
+              </Pill>
+              <Pill active={!!loopA} onClick={() => setLoopA && setLoopA()} title="Loop A — set loop start at current time" className="!text-[10.5px]">
+                Loop A
+              </Pill>
+              <Pill active={!!loopB} onClick={() => setLoopB && setLoopB()} title="Loop B — set loop end at current time" className="!text-[10.5px]">
+                Loop B
+              </Pill>
+              {loopA != null || loopB != null ? (
+                <button type="button" onClick={clearLoops} title="Clear A/B hook loop" className="text-[10.5px] font-semibold text-white/45 hover:text-white">
+                  clear ×
+                </button>
+              ) : null}
+              <Pill active={chopOn} onClick={() => setChopOn && setChopOn(!chopOn)} title="Chop Track into 8 pads (keys Q–I)" className="!text-[10.5px]">
+                Chop 8 Pads
+              </Pill>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span className="w-9 text-right text-[10.5px] tabular-nums text-white/45">{fmtTime(currentTime)}</span>
+              <div
+                ref={scrubRef}
+                onPointerDown={onScrubDown}
+                onPointerMove={onScrubMove}
+                role="slider"
+                aria-label="Seek"
+                aria-valuemin={0}
+                aria-valuemax={Math.round(duration) || 0}
+                aria-valuenow={Math.round(currentTime) || 0}
+                title="Click or drag to seek"
+                className="relative h-2 flex-1 cursor-pointer touch-none rounded-full bg-white/12"
+              >
+                <div
+                  className="absolute inset-y-0 left-0 rounded-full bg-[var(--accent)]"
+                  style={{ width: `${progress * 100}%` }}
+                />
+                <span
+                  className="absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow"
+                  style={{ left: `${progress * 100}%` }}
+                />
+                {loopA != null && duration ? (
+                  <span className="absolute top-1/2 h-3 w-[2px] -translate-y-1/2 bg-violet-300" style={{ left: `${clamp(loopA / duration, 0, 1) * 100}%` }} title="Loop A" />
+                ) : null}
+                {loopB != null && duration ? (
+                  <span className="absolute top-1/2 h-3 w-[2px] -translate-y-1/2 bg-cyan-300" style={{ left: `${clamp(loopB / duration, 0, 1) * 100}%` }} title="Loop B" />
+                ) : null}
+              </div>
+              <span className="w-9 text-[10.5px] tabular-nums text-white/45">{fmtTime(duration)}</span>
+            </div>
+            {!track?.preview && track ? (
+              <p className="text-center text-[10px] text-amber-300/70">No free preview for this result — open its Spotify Embed or Connect Spotify for full playback.</p>
+            ) : null}
+          </div>
+
+          {/* RIGHT: FX + spectrum + volume + queue */}
+          <div className="flex items-center justify-end gap-2">
+            <MiniSpectrum bars={20} height={26} className="hidden w-24 shrink-0 lg:block" />
+            <Btn
+              tone={fxOpen ? 'accent' : 'chip'}
+              active={fxOpen}
               onClick={() => setFxOpen((v) => !v)}
-              className={
-                'rounded-lg px-2.5 py-2 text-[11px] font-bold transition ' +
-                (fxOpen
-                  ? 'bg-gradient-to-r from-[#1db954] to-[#22d3ee] text-black'
-                  : 'bg-white/[0.06] text-zinc-300 hover:bg-white/15 hover:text-white')
-              }
+              title="Open the Pro Mastering Audio FX rack"
             >
-              🎛 FX Rack
-            </button>
+              <Icon name="fx" size={13} />
+              Audio FX
+            </Btn>
             <button
               type="button"
-              onClick={onToggleChop}
-              className={
-                'rounded-lg px-2.5 py-2 text-[11px] font-bold transition ' +
-                (chopOn
-                  ? 'bg-[#22d3ee] text-black'
-                  : 'bg-white/[0.06] text-zinc-300 hover:bg-white/15 hover:text-white')
-              }
+              onClick={() => patchFx({ muted: !fx.muted })}
+              title={fx.muted ? 'Unmute' : 'Mute'}
+              className="rounded-full p-1.5 text-white/65 transition hover:bg-[#242424] hover:text-white"
             >
-              ✂ Chop (8 Pads)
+              {fx.muted || !fx.volume ? '🔇' : '🔊'}
             </button>
-            <button
-              type="button"
-              onClick={onOpenBeatLab}
-              className={
-                'rounded-lg px-2.5 py-2 text-[11px] font-bold transition ' +
-                (beatOpen
-                  ? 'bg-[#8b5cf6] text-white'
-                  : 'bg-white/[0.06] text-zinc-300 hover:bg-white/15 hover:text-white')
-              }
-            >
-              🥁 Beat Lab
-            </button>
-            <button
-              type="button"
-              onClick={onOpenTheater}
-              className="rounded-lg bg-white/[0.06] px-2.5 py-2 text-[11px] font-bold text-zinc-300 transition hover:bg-gradient-to-r hover:from-[#8b5cf6] hover:to-[#22d3ee] hover:text-black"
-            >
-              🌌 Theater
-            </button>
-            <button
-              type="button"
-              onClick={onOpenVault}
-              className={
-                'rounded-lg px-2.5 py-2 text-[11px] font-bold transition ' +
-                (vaultOpen
-                  ? 'bg-[#1db954] text-black'
-                  : 'bg-white/[0.06] text-zinc-300 hover:bg-white/15 hover:text-white')
-              }
-            >
-              🗄 Crate Vault
-            </button>
-            {track && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => onSendDeck('A', track)}
-                  className="rounded-lg bg-white/[0.06] px-2 py-2 text-[11px] font-bold text-zinc-300 transition hover:bg-[#8b5cf6]/30 hover:text-white"
-                  title="Send current track to Deck A"
-                >
-                  →A
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onSendDeck('B', track)}
-                  className="rounded-lg bg-white/[0.06] px-2 py-2 text-[11px] font-bold text-zinc-300 transition hover:bg-[#8b5cf6]/30 hover:text-white"
-                  title="Send current track to Deck B"
-                >
-                  →B
-                </button>
-              </>
-            )}
+            <input
+              type="range"
+              className="rng w-20"
+              min={0}
+              max={1}
+              step={0.01}
+              value={fx.muted ? 0 : Number(fx.volume) || 0}
+              title={`Volume ${Math.round((fx.muted ? 0 : Number(fx.volume) || 0) * 100)}%`}
+              aria-label="Volume"
+              onChange={(e) => patchFx({ volume: Number(e.target.value), muted: false })}
+            />
+            <span className="hidden text-[10.5px] font-semibold tabular-nums text-white/40 xl:inline" title="Tracks in the active crate / queue">
+              {queueCount} in crate
+            </span>
           </div>
         </div>
       </div>
