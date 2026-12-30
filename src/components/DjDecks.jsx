@@ -4,7 +4,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Badge, Btn, Icon, Pill, clamp, fmtTime } from './ui.jsx';
 import { engine } from '../lib/audioEngine.js';
-import { extractPalette } from '../lib/colors.js';
 
 function Deck({ id, otherTitle, onTitle }) {
   const audioRef = useRef(null);
