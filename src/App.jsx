@@ -25,7 +25,11 @@ import {
 } from './lib/storage.js';
 import { Pill, Label, Skeletons, Toast } from './components/ui.jsx';
 import SongCard from './components/SongCard.jsx';
-import { AuraCanvas, TheaterOverlay } from './components/Visualizer.jsx';
+import { AuraCanvas } from './components/Visualizer.jsx';
+import { PrimeCanvas, PrimeTheater } from './components/AuraPrime.jsx';
+import StudioDock from './components/StudioDock.jsx';
+import { THEMES, loadTheme, applyTheme, decodeMix, downloadBlob } from './lib/prime.js';
+import { createSynth, createMasterCapture } from './lib/primeStudio.js';
 import PlayerBar from './components/PlayerBar.jsx';
 import BeatLab from './components/BeatLab.jsx';
 import DjStudio from './components/DjStudio.jsx';
@@ -41,7 +45,18 @@ const DEFAULT_FX = {
   subBass: 0,
   eq: [0, 0, 0, 0, 0],
   volume: 0.9,
+  customRate: 1,
+  sidechain: false,
 };
+
+const MIXTAPE_MOODS = [
+  'late night cruise windows down',
+  'hazy pluggnb love confession',
+  '3am dark melodic trap ride',
+  'rainy sunday indie chill',
+  'soulful 90s sample flips',
+  'lo-fi study beats with vinyl dust',
+];
 const HOUSE_PALETTE = ['#1db954', '#8b5cf6', '#22d3ee'];
 
 const VIEWS = [
@@ -71,6 +86,14 @@ export default function App() {
   const [era, setEra] = useState('all');
   const [view, setView] = useState('grid');
   const [searchCount, setSearchCount] = useState(0);
+  const [keyFilter, setKeyFilter] = useState('all');
+  const [mixtapeMode, setMixtapeMode] = useState(false);
+
+  // ---------- PRIME studio ----------
+  const [theme, setTheme] = useState(() => loadTheme());
+  const [dockTab, setDockTab] = useState(null);
+  const [recAudio, setRecAudio] = useState(false);
+  const [recVideo, setRecVideo] = useState(false);
 
   // ---------- player ----------
   const [nowPlaying, setNowPlaying] = useState(null);
@@ -98,6 +121,11 @@ export default function App() {
 
   // ---------- refs ----------
   const mainAudioRef = useRef(null);
+  const synthRef = useRef(null);
+  const captureRef = useRef(null);
+  const videoCanvasRef = useRef(null);
+  const recAudioRef = useRef(false);
+  const recVideoRef = useRef(false);
   const deckARef = useRef(null);
   const deckBRef = useRef(null);
   const fxRef = useRef(fx);
@@ -141,6 +169,22 @@ export default function App() {
   useEffect(() => {
     saveVibes(vibes);
   }, [vibes]);
+  useEffect(() => {
+    applyTheme(theme);
+  }, [theme]);
+
+  // Import a shared #mix= mixtape link on first load.
+  useEffect(() => {
+    try {
+      const mix = decodeMix(window.location.hash);
+      if (mix && Array.isArray(mix.tracks) && mix.tracks.length) {
+        const id = uid('crate');
+        setCrates((prev) => [...prev, { id, name: mix.name || 'Shared Mixtape', createdAt: Date.now(), tracks: mix.tracks }]);
+        setActiveCrateId(id);
+        showToast(`🔗 Loaded shared mixtape "${mix.name || 'Shared Mixtape'}" (${mix.tracks.length} cuts)`);
+      }
+    } catch (err) {}
+  }, [showToast]);
   useEffect(() => {
     saveCrates(crates);
   }, [crates]);
@@ -230,12 +274,16 @@ export default function App() {
   const skippedSet = useMemo(() => new Set(skipped.map(String)), [skipped]);
 
   const filteredRaw = useMemo(
-    () => applyFilters(tracks, { profile, rarity, era }),
-    [tracks, profile, rarity, era]
+    () => applyFilters(tracks, { profile, rarity, era, key: keyFilter }),
+    [tracks, profile, rarity, era, keyFilter]
   );
-  const visibleTracks = useMemo(
-    () => filteredRaw.filter((t) => !skippedSet.has(t.id)),
-    [filteredRaw, skippedSet]
+  const visibleTracks = useMemo(() => {
+    const list = filteredRaw.filter((t) => !skippedSet.has(t.id));
+    return mixtapeMode ? list.slice(0, 15) : list;
+  }, [filteredRaw, skippedSet, mixtapeMode]);
+  const allKeys = useMemo(
+    () => [...new Set(tracks.map((t) => t.camelot).filter((k) => k && k !== '—'))].slice(0, 12),
+    [tracks]
   );
   useEffect(() => {
     filteredRef.current = visibleTracks;
@@ -489,7 +537,9 @@ export default function App() {
           engine.applySpeed(next.speed, true);
           const el = mainAudioRef.current;
           if (el) {
-            const mode = SPEED_MODES[next.speed] || SPEED_MODES.normal;
+            const mode = next.speed === 'custom'
+              ? { rate: next.customRate || 1 }
+              : (SPEED_MODES[next.speed] || SPEED_MODES.normal);
             el.playbackRate = mode.rate;
             if ('preservesPitch' in el) el.preservesPitch = false;
           }
@@ -499,6 +549,15 @@ export default function App() {
           patch.eq.forEach((v, i) => engine.applyEq(i, v));
         }
         if ('volume' in patch) engine.applyVolume(next.volume);
+        if ('customRate' in patch) {
+          engine.setCustomRate(next.customRate);
+          const el = mainAudioRef.current;
+          if (el) {
+            el.playbackRate = next.customRate;
+            if ('preservesPitch' in el) el.preservesPitch = false;
+          }
+        }
+        if ('sidechain' in patch) engine.setSidechain(next.sidechain);
       } catch (err) {}
       return next;
     });
@@ -821,6 +880,53 @@ export default function App() {
     runSearch(a, b || '');
   };
 
+  // ---------- PRIME handlers ----------
+  const pickTheme = useCallback(
+    (id) => {
+      applyTheme(id);
+      setTheme(id);
+      const t = THEMES.find((x) => x.id === id);
+      showToast(`🎨 Theme → ${t ? t.label : id}`);
+    },
+    [showToast]
+  );
+
+  const bendTrack = useCallback((rate) => {
+    const el = mainAudioRef.current;
+    if (!el) return;
+    try {
+      el.playbackRate = Math.max(0.5, Math.min(2, rate));
+      if ('preservesPitch' in el) el.preservesPitch = false;
+    } catch (err) {}
+  }, []);
+
+  const brakeTrack = useCallback(() => {
+    const el = mainAudioRef.current;
+    if (!el || !nowPlayingRef.current) {
+      showToast('Play a track first, then hit the brake');
+      return;
+    }
+    showToast('🛑 Turntable Brake — spinning down…');
+    try {
+      const start = el.playbackRate || 1;
+      let step = 0;
+      const timer = setInterval(() => {
+        step += 1;
+        try {
+          el.playbackRate = Math.max(0.25, start * (1 - step / 12));
+          if (step >= 12) {
+            clearInterval(timer);
+            el.pause();
+            const mode = SPEED_MODES[fxRef.current.speed] || SPEED_MODES.normal;
+            el.playbackRate = mode.rate;
+          }
+        } catch (err) {
+          clearInterval(timer);
+        }
+      }, 55);
+    } catch (err) {}
+  }, [showToast]);
+
   // ---------- keyboard ----------
   useEffect(() => {
     const onKey = (e) => {
@@ -845,6 +951,15 @@ export default function App() {
         else if (vaultOpen) setVaultOpen(false);
         return;
       }
+      if (e.key === '?' || (e.key === '/' && e.shiftKey)) {
+        e.preventDefault();
+        setDockTab((v) => (v === 'help' ? null : 'help'));
+        return;
+      }
+      if (e.key === 'Escape' && dockTab) {
+        setDockTab(null);
+        return;
+      }
       if (e.key === ' ' && view !== 'swipe' && view !== 'dj') {
         e.preventDefault();
         togglePlay();
@@ -852,7 +967,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [chopOn, nowPlaying, chopTo, beatOpen, theater, vaultOpen, digTrack, togglePlay, view]);
+  }, [chopOn, nowPlaying, chopTo, beatOpen, theater, vaultOpen, digTrack, togglePlay, view, dockTab]);
 
   // ---------- render ----------
   const swipeResetKey = `${searchedTerm}|${profile}|${rarity}|${era}|${searchCount}`;
@@ -872,7 +987,7 @@ export default function App() {
               </span>
               <div className="leading-none">
                 <h1 className="text-lg font-black tracking-tight text-white sm:text-xl">
-                  SpotVibe <span className="grad-text">TRANSCENDENCE</span>
+                  SpotVibe <span className="grad-text">PRIME</span>
                 </h1>
                 <p className="mt-1 text-[10px] font-bold uppercase tracking-[0.2em] text-zinc-500">
                   Zero login · Zero keys · Pure browser studio
@@ -905,6 +1020,77 @@ export default function App() {
                 <span className="ml-1.5 rounded-full bg-[#1db954]/20 px-1.5 py-0.5 text-[10px] text-[#7ee2a4]">
                   {activeCrate ? activeCrate.tracks.length : 0}
                 </span>
+              </button>
+              <button
+                type="button"
+                onClick={toggleMixtape}
+                title="15-Track Mixtape Builder"
+                className={
+                  'rounded-full border px-3 py-1.5 text-[11px] font-black transition ' +
+                  (mixtapeMode
+                    ? 'border-amber-300/60 bg-amber-400/20 text-amber-100'
+                    : 'border-white/10 bg-white/[0.04] text-zinc-200 hover:bg-white/10')
+                }
+              >
+                ⚡ 15-Track Mixtape
+              </button>
+              <button
+                type="button"
+                onClick={() => setDockTab('synth')}
+                title="Live Synth · Loop Station · Vocal Booth"
+                className="rounded-full border border-[#a855f7]/40 bg-[#a855f7]/10 px-3 py-1.5 text-[11px] font-black text-[#e9d5ff] hover:bg-[#a855f7]/20"
+              >
+                🎛 Studio
+              </button>
+              <button
+                type="button"
+                onClick={toggleRecAudio}
+                className={
+                  'rounded-full border px-3 py-1.5 text-[11px] font-black transition ' +
+                  (recAudio
+                    ? 'animate-pulse border-red-400/70 bg-red-500/30 text-red-100'
+                    : 'border-white/10 bg-white/[0.04] text-zinc-200 hover:bg-white/10')
+                }
+              >
+                {recAudio ? '■ Stop Audio' : '● REC Master Audio'}
+              </button>
+              <button
+                type="button"
+                onClick={toggleRecVideo}
+                className={
+                  'rounded-full border px-3 py-1.5 text-[11px] font-black transition ' +
+                  (recVideo
+                    ? 'animate-pulse border-red-400/70 bg-red-500/30 text-red-100'
+                    : 'border-white/10 bg-white/[0.04] text-zinc-200 hover:bg-white/10')
+                }
+              >
+                {recVideo ? '■ Stop Video' : '🎥 REC Visualizer Video'}
+              </button>
+              <div className="flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.03] px-2.5 py-2">
+                {THEMES.map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => pickTheme(t.id)}
+                    title={t.label}
+                    aria-label={'Theme ' + t.label}
+                    className={
+                      'h-4 w-4 rounded-full transition ' +
+                      (theme === t.id
+                        ? 'ring-2 ring-white ring-offset-1 ring-offset-[#020204]'
+                        : 'opacity-60 hover:opacity-100')
+                    }
+                    style={{ background: t.color }}
+                  />
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => setDockTab('help')}
+                title="Keyboard shortcuts (?)"
+                className="grid h-7 w-7 place-items-center rounded-full border border-white/10 bg-white/[0.04] text-[11px] font-black text-zinc-300 hover:bg-white/10"
+              >
+                ?
               </button>
             </div>
           </div>
@@ -1219,6 +1405,8 @@ export default function App() {
         onSendDeck={loadDeck}
         beatOpen={beatOpen}
         vaultOpen={vaultOpen}
+        onBend={bendTrack}
+        onBrake={brakeTrack}
       />
 
       {/* ======= DRAWERS / OVERLAYS ======= */}
@@ -1243,11 +1431,35 @@ export default function App() {
       )}
 
       {theater && (
-        <TheaterOverlay
+        <PrimeTheater
           track={nowPlaying}
           palette={palette}
           playing={playing}
           onClose={() => setTheater(false)}
+          canvasCb={registerCanvas}
+          onRecVideo={toggleRecVideo}
+          videoRec={recVideo}
+        />
+      )}
+
+      {dockTab && (
+        <StudioDock
+          tab={dockTab}
+          setTab={setDockTab}
+          onClose={() => setDockTab(null)}
+          synth={getSynth()}
+          onToast={showToast}
+          vault={{
+            crates,
+            vibes,
+            activeCrate,
+            fx,
+            theme,
+            onCreateCrate: createCrateWithTracks,
+            onImportBackup: importBackup,
+            onSetTheme: pickTheme,
+          }}
+          localFile={{ onFile: loadLocalFile }}
         />
       )}
 
