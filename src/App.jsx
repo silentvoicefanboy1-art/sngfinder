@@ -6,6 +6,8 @@ import {
   VIBE_PRESETS,
   ROULETTE_SEEDS,
   searchVibes,
+  searchMixtape,
+  MIXTAPE_SCENARIOS,
   applyFilters,
   platformLinks,
 } from './lib/itunes.js';
@@ -930,6 +932,197 @@ export default function App() {
       }, 55);
     } catch (err) {}
   }, [showToast]);
+
+  const getSynth = useCallback(() => {
+    if (!synthRef.current) {
+      try {
+        synthRef.current = createSynth();
+      } catch (err) {
+        synthRef.current = null;
+      }
+    }
+    return synthRef.current;
+  }, []);
+
+  const registerCanvas = useCallback((canvas) => {
+    videoCanvasRef.current = canvas || null;
+  }, []);
+
+  const toggleRecAudio = useCallback(async () => {
+    try {
+      if (!captureRef.current) captureRef.current = createMasterCapture();
+      const cap = captureRef.current;
+      if (!cap) {
+        showToast('Recorder unavailable in this browser');
+        return;
+      }
+      if (recAudioRef.current) {
+        recAudioRef.current = false;
+        setRecAudio(false);
+        const blob = await cap.stopAudio();
+        if (blob) {
+          downloadBlob('spotvibe-master-' + Date.now() + '.webm', blob);
+          showToast('\uD83D\uDCBE Master audio downloaded');
+        }
+      } else {
+        const res = cap.startAudio();
+        showToast(res && res.msg ? res.msg : 'Audio recorder toggled');
+        if (res && res.ok) {
+          recAudioRef.current = true;
+          setRecAudio(true);
+        }
+      }
+    } catch (err) {
+      recAudioRef.current = false;
+      setRecAudio(false);
+      showToast('Audio recorder unavailable in this browser');
+    }
+  }, [showToast]);
+
+  const toggleRecVideo = useCallback(async () => {
+    try {
+      if (!captureRef.current) captureRef.current = createMasterCapture();
+      const cap = captureRef.current;
+      if (!cap) {
+        showToast('Recorder unavailable in this browser');
+        return;
+      }
+      if (recVideoRef.current) {
+        recVideoRef.current = false;
+        setRecVideo(false);
+        const blob = await cap.stopVideo();
+        if (blob) {
+          downloadBlob('spotvibe-visualizer-' + Date.now() + '.webm', blob);
+          showToast('\uD83C\uDFA5 Visualizer video downloaded');
+        }
+      } else {
+        const res = cap.startVideo(videoCanvasRef.current);
+        showToast(res && res.msg ? res.msg : 'Video recorder toggled');
+        if (res && res.ok) {
+          recVideoRef.current = true;
+          setRecVideo(true);
+        }
+      }
+    } catch (err) {
+      recVideoRef.current = false;
+      setRecVideo(false);
+      showToast('Open Theater Mode first, then try REC Video');
+    }
+  }, [showToast]);
+
+  const toggleMixtape = useCallback(async () => {
+    if (mixtapeMode) {
+      setMixtapeMode(false);
+      showToast('\u26A1 15-Track Mixtape Builder off');
+      return;
+    }
+    setMixtapeMode(true);
+    setLoading(true);
+    setErrorMsg('');
+    try {
+      const typed = String(seedA || '').trim();
+      const scenario = typed || MIXTAPE_SCENARIOS[Math.floor(Math.random() * MIXTAPE_SCENARIOS.length)];
+      const res = await searchMixtape(scenario, skippedRef.current, 15);
+      setTracks(res.tracks || []);
+      setStreams(res.streams || []);
+      setSearchedTerm('\u26A1 Mixtape: ' + scenario);
+      setSearchCount((n) => n + 1);
+      setProfile('all');
+      setRarity('all');
+      setEra('all');
+      setKeyFilter('all');
+      showToast('\u26A1 15-Track Mixtape built for "' + scenario + '"');
+    } catch (err) {
+      setErrorMsg('Mixtape builder could not reach the discovery streams. Try again in a moment.');
+    } finally {
+      setLoading(false);
+    }
+  }, [mixtapeMode, seedA, showToast]);
+
+  const createCrateWithTracks = useCallback(
+    (name, list) => {
+      try {
+        const id = uid('crate');
+        const ordered = Array.isArray(list) ? list : [];
+        setCrates((prev) => [
+          ...prev,
+          { id, name: String(name || 'Auto Energy Setlist').slice(0, 60), createdAt: Date.now(), tracks: ordered },
+        ]);
+        setActiveCrateId(id);
+        showToast('\uD83D\uDDC4 Saved ' + ordered.length + ' tracks to "' + String(name || 'Auto Energy Setlist') + '"');
+      } catch (err) {
+        showToast('Could not save that crate');
+      }
+    },
+    [showToast]
+  );
+
+  const importBackup = useCallback(
+    (parsed) => {
+      try {
+        if (!parsed) {
+          showToast('That backup file was not valid JSON');
+          return;
+        }
+        if (Array.isArray(parsed.crates) && parsed.crates.length) {
+          setCrates(parsed.crates);
+          setActiveCrateId(parsed.crates[0].id);
+        }
+        if (Array.isArray(parsed.vibes) && parsed.vibes.length) setVibes(parsed.vibes);
+        if (parsed.fx) onFx(parsed.fx);
+        if (parsed.theme) pickTheme(parsed.theme);
+        showToast('\uD83D\uDCE5 Studio backup restored');
+      } catch (err) {
+        showToast('Could not import that backup');
+      }
+    },
+    [onFx, pickTheme, showToast]
+  );
+
+  const loadLocalFile = useCallback(
+    async (file) => {
+      try {
+        if (!file) return;
+        if (file.size > 45 * 1024 * 1024) {
+          showToast('File too large \u2014 keep local drops under 45 MB');
+          return;
+        }
+        const url = URL.createObjectURL(file);
+        const track = {
+          id: 'local-' + Date.now(),
+          title: String(file.name || 'Local Track').replace(/\.[^.]+$/, ''),
+          artist: 'Local File',
+          album: 'Local Drop \u2014 Deck A',
+          year: new Date().getFullYear(),
+          genre: 'Local',
+          preview: url,
+          art: '',
+          duration: 0,
+          profiles: [],
+          isGem: false,
+          bpm: 0,
+          camelot: '\u2014',
+        };
+        const ok = await loadDeckRaw('A', track);
+        if (!ok) {
+          showToast('Could not decode that local audio file');
+          return;
+        }
+        try {
+          const el = deckARef.current;
+          if (el) {
+            el.loop = false;
+            const p = el.play();
+            if (p && p.catch) p.catch(() => {});
+          }
+        } catch (err) {}
+        showToast('\uD83D\uDCA5 Loaded ' + file.name + ' \u2192 Deck A + studio FX');
+      } catch (err) {
+        showToast('Unsupported local file \u2014 use MP3 or WAV');
+      }
+    },
+    [loadDeckRaw, showToast]
+  );
 
   // ---------- keyboard ----------
   useEffect(() => {
