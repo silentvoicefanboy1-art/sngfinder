@@ -60,6 +60,8 @@ class AudioEngine {
       subBass: 0,
       eq: [0, 0, 0, 0, 0],
       volume: 0.9,
+      customRate: 1,
+      sidechain: false,
     };
     this.seq = {
       playing: false,
@@ -73,6 +75,10 @@ class AudioEngine {
     this._noiseBuf = null;
     this._crackle = null;
     this._freq = null;
+    this._sidechainTimer = null;
+    this._stutterTimer = null;
+    this._stutterMode = null;
+    this._masterStream = null;
   }
 
   /* ------------------------------------------------------------------ graph */
@@ -324,8 +330,14 @@ class AudioEngine {
   }
 
   applySpeed(mode, notifyElement = true) {
-    const conf = SPEED_MODES[mode] || SPEED_MODES.normal;
-    this.fx.speed = conf.id;
+    let conf;
+    if (mode === 'custom') {
+      conf = { id: 'custom', rate: clamp(this.fx.customRate || 1, 0.65, 1.35), wet: 0, delayWet: 0 };
+      this.fx.speed = 'custom';
+    } else {
+      conf = SPEED_MODES[mode] || SPEED_MODES.normal;
+      this.fx.speed = conf.id;
+    }
     try {
       if (this.mainEl && notifyElement) {
         this.mainEl.playbackRate = conf.rate;
@@ -868,6 +880,249 @@ class AudioEngine {
         });
       }
     } catch (err) {}
+  }
+  /* ------------------------------------------------- PRIME: DJ FX + capture */
+
+  /** Custom speed slider (0.65x–1.35x) — separate from the named speed modes. */
+  setCustomRate(rate) {
+    this.fx.customRate = clamp(Number(rate) || 1, 0.65, 1.35);
+    this.applySpeed('custom', true);
+    return this.fx.customRate;
+  }
+
+  /** Sidechain Kick Pump: ducks the master on every beat of the Beat Lab BPM. */
+  setSidechain(on) {
+    this.fx.sidechain = !!on;
+    try {
+      if (this._sidechainTimer) {
+        clearInterval(this._sidechainTimer);
+        this._sidechainTimer = null;
+      }
+      if (!on) {
+        if (this.main) {
+          this.main.master.gain.cancelScheduledValues(this.ctx.currentTime);
+          this.main.master.gain.setTargetAtTime(this.fx.volume, this.ctx.currentTime, 0.05);
+        }
+        return;
+      }
+      const tick = () => {
+        try {
+          if (!this.main || !this.ctx || !this.fx.sidechain) return;
+          const now = this.ctx.currentTime;
+          const g = this.main.master.gain;
+          const vol = this.fx.volume;
+          g.cancelScheduledValues(now);
+          g.setValueAtTime(vol * 0.28, now);
+          g.linearRampToValueAtTime(vol, now + 0.16);
+        } catch (err) {}
+      };
+      const bpm = Math.max(70, Math.min(170, this.seq.bpm || 120));
+      tick();
+      this._sidechainTimer = setInterval(tick, (60 / bpm) * 1000);
+    } catch (err) {}
+  }
+
+  /** Hold-to-trigger DJ Stutter FX — gated beat repeat (1/8 or 1/16 of a beat). */
+  startStutter(mode = '8') {
+    try {
+      this.stopStutter();
+      const ctx = this.ensureCtx();
+      if (!ctx || !this.main) return;
+      const bpm = this.seq.bpm || 120;
+      const period = (60 / bpm) * (mode === '16' ? 0.25 : 0.5);
+      const gate = Math.max(0.028, period * 0.5);
+      this._stutterMode = mode;
+      this._stutterTimer = setInterval(() => {
+        try {
+          if (!this.main || !this.ctx) return;
+          const now = this.ctx.currentTime;
+          const g = this.main.master.gain;
+          const vol = this.fx.volume;
+          g.cancelScheduledValues(now);
+          g.setValueAtTime(0.0001, now);
+          g.setValueAtTime(vol, now + gate);
+          // Fast tape-style stutter flutter
+          this.main.tapeLP.frequency.cancelScheduledValues(now);
+          this.main.tapeLP.frequency.setValueAtTime(3600, now);
+          this.main.tapeLP.frequency.setValueAtTime(this.fx.tape ? 4600 : 18000, now + gate);
+        } catch (err) {}
+      }, Math.max(40, period * 1000));
+      this.fx.stutter = mode;
+    } catch (err) {}
+  }
+
+  stopStutter() {
+    try {
+      if (this._stutterTimer) {
+        clearInterval(this._stutterTimer);
+        this._stutterTimer = null;
+      }
+      this.fx.stutter = null;
+      if (this.main && this.ctx) {
+        const now = this.ctx.currentTime;
+        this.main.master.gain.cancelScheduledValues(now);
+        if (!this.fx.sidechain) this.main.master.gain.setValueAtTime(this.fx.volume, now);
+        this.main.tapeLP.frequency.setTargetAtTime(this.fx.tape ? 4600 : 18000, now, 0.04);
+      }
+    } catch (err) {}
+  }
+
+  /** Auto-DJ filter sweep: low-pass closes then opens back up over `ms`. */
+  async sweepFilter(ms = 2000) {
+    try {
+      if (!this.main || !this.ctx) return;
+      const f = this.main.tapeLP.frequency;
+      const now = this.ctx.currentTime;
+      const rest = this.fx.tape ? 4600 : 18000;
+      const half = ms / 1000 / 2;
+      f.cancelScheduledValues(now);
+      f.setValueAtTime(Math.max(600, f.value || rest), now);
+      f.exponentialRampToValueAtTime(220, now + half);
+      f.exponentialRampToValueAtTime(rest, now + half * 2);
+    } catch (err) {}
+  }
+
+  /** Shared capture node fed from the master bus (for recorders + loop station). */
+  masterDest() {
+    try {
+      const ctx = this.ensureCtx();
+      if (!ctx || !this.main) return null;
+      if (!this._masterStream) {
+        const dest = ctx.createMediaStreamDestination();
+        this.main.master.connect(dest);
+        this._masterStream = dest;
+      }
+      return this._masterStream;
+    } catch (err) {
+      return null;
+    }
+  }
+
+  /* ----------------------------------------------------- PRIME: synth voices */
+
+  _voiceOut() {
+    const ctx = this.ctx;
+    return this.main ? this.main.input : ctx.destination;
+  }
+
+  /**
+   * Play one synth note. preset: 'sub808' | 'pluggnb' | 'pad' | 'saw'.
+   * Returns a stop handle (or null) so the synth UI can release notes.
+   */
+  synthNote(preset, midi, when = null, dur = 1.6, velocity = 0.85) {
+    try {
+      const ctx = this.ensureCtx();
+      if (!ctx) return null;
+      const t = when ?? ctx.currentTime + 0.005;
+      const freq = 440 * Math.pow(2, (Number(midi) - 69) / 12);
+      const out = this._voiceOut();
+      const nodes = [];
+      const stops = [];
+      const osc = (type, f, detune = 0) => {
+        const o = ctx.createOscillator();
+        o.type = type;
+        o.frequency.setValueAtTime(f, t);
+        o.detune.value = detune;
+        osc.last = o;
+        nodes.push(o);
+        stops.push(o);
+        return o;
+      };
+      const env = (peak, attack, decay, sustain = 0.0001) => {
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.linearRampToValueAtTime(peak * velocity, t + attack);
+        g.gain.exponentialRampToValueAtTime(Math.max(0.0001, peak * velocity * 0.55), t + attack + 0.08);
+        g.gain.exponentialRampToValueAtTime(sustain, t + Math.max(attack + 0.1, dur));
+        nodes.push(g);
+        return g;
+      };
+
+      if (preset === 'sub808') {
+        const o = osc('sine', freq);
+        o.frequency.exponentialRampToValueAtTime(Math.max(28, freq * 0.62), t + Math.min(0.32, dur));
+        const g = env(0.85, 0.012, dur);
+        o.connect(g);
+        g.connect(out);
+        o.start(t);
+        o.stop(t + dur + 0.08);
+      } else if (preset === 'pluggnb') {
+        const lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.value = 6200;
+        const g = env(0.28, 0.01, dur);
+        lp.connect(g);
+        g.connect(out);
+        [1, 2.01, 3.02].forEach((mult, i) => {
+          const o = osc('sine', freq * mult, (i - 1) * 6);
+          const og = ctx.createGain();
+          og.gain.value = i === 0 ? 0.7 : 0.22 / i;
+          o.connect(og);
+          og.connect(lp);
+          o.start(t);
+          o.stop(t + dur + 0.1);
+        });
+      } else if (preset === 'pad') {
+        const lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.setValueAtTime(400, t);
+        lp.frequency.linearRampToValueAtTime(1600, t + dur * 0.6);
+        lp.Q.value = 0.7;
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.linearRampToValueAtTime(0.16 * velocity, t + 0.45);
+        g.gain.setValueAtTime(0.16 * velocity, t + Math.max(0.5, dur));
+        g.gain.exponentialRampToValueAtTime(0.0001, t + Math.max(0.6, dur) + 0.6);
+        lp.connect(g);
+        g.connect(out);
+        [-10, 0, 11].forEach((d) => {
+          const o = osc('sawtooth', freq, d);
+          o.connect(lp);
+          o.start(t);
+          o.stop(t + dur + 0.75);
+        });
+      } else {
+        // Saw lead with an envelope-driven low-pass
+        const lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.Q.value = 2.2;
+        lp.frequency.setValueAtTime(5200, t);
+        lp.frequency.exponentialRampToValueAtTime(900, t + Math.min(0.5, dur));
+        const g = env(0.26, 0.008, dur);
+        lp.connect(g);
+        g.connect(out);
+        [-7, 7].forEach((d) => {
+          const o = osc('sawtooth', freq, d);
+          o.connect(lp);
+          o.start(t);
+          o.stop(t + dur + 0.1);
+        });
+      }
+
+      const handle = {
+        stop: () => {
+          try {
+            const now = ctx.currentTime;
+            nodes.forEach((n) => {
+              if (n.gain && n.gain.cancelScheduledValues) {
+                try {
+                  n.gain.cancelScheduledValues(now);
+                  n.gain.setTargetAtTime(0.0001, now, 0.04);
+                } catch (e) {}
+              }
+            });
+            stops.forEach((o) => {
+              try {
+                o.stop(now + 0.12);
+              } catch (e) {}
+            });
+          } catch (err) {}
+        },
+      };
+      return handle;
+    } catch (err) {
+      return null;
+    }
   }
 }
 
