@@ -94,6 +94,7 @@ export default function App() {
   const [dockTab, setDockTab] = useState(null);
   const [recAudio, setRecAudio] = useState(false);
   const [recVideo, setRecVideo] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
 
   // ---------- player ----------
   const [nowPlaying, setNowPlaying] = useState(null);
@@ -820,6 +821,9 @@ export default function App() {
         if (ok) {
           const from = cur === 'A' ? 0 : 1;
           const to = cur === 'A' ? 1 : 0;
+          try {
+            engine.sweepFilter(1800);
+          } catch (err) {}
           xfRef.current = from;
           setCrossfader(from);
           try {
@@ -974,8 +978,33 @@ export default function App() {
   const deckCandidates = filteredRaw;
 
   return (
-    <div className="relative min-h-screen overflow-x-hidden pb-[236px] sm:pb-[168px]">
+    <div
+      className="relative min-h-screen overflow-x-hidden pb-[236px] sm:pb-[168px]"
+      onDragOver={(e) => {
+        if (e.dataTransfer && e.dataTransfer.types && e.dataTransfer.types.includes('Files')) {
+          e.preventDefault();
+          if (!dragOver) setDragOver(true);
+        }
+      }}
+      onDragLeave={() => setDragOver(false)}
+      onDrop={(e) => {
+        try {
+          e.preventDefault();
+          setDragOver(false);
+          const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+          if (file) loadLocalFile(file);
+        } catch (err) {}
+      }}
+    >
       <AuraCanvas palette={palette} variant="ambient" />
+      {dragOver && (
+        <div className="pointer-events-none fixed inset-0 z-[70] grid place-items-center bg-black/70 backdrop-blur-sm">
+          <div className="rounded-3xl border-2 border-dashed border-[#22d3ee] px-10 py-8 text-center">
+            <p className="text-3xl">🎵</p>
+            <p className="mt-2 text-sm font-black text-white">Drop MP3 / WAV to load into Deck A studio FX</p>
+          </div>
+        </div>
+      )}
 
       {/* ======= HEADER ======= */}
       <header className="sticky top-0 z-40 border-b border-white/10 bg-[#020204]/85 backdrop-blur-2xl">
@@ -996,6 +1025,24 @@ export default function App() {
             </div>
 
             <div className="ml-auto flex flex-wrap items-center gap-1.5">
+              <label
+                title="Load local MP3/WAV files — drag & drop onto the page or pick here"
+                className="cursor-pointer rounded-full border border-[#22d3ee]/40 bg-[#22d3ee]/10 px-3 py-1.5 text-[11px] font-black text-[#a5f3fc] hover:bg-[#22d3ee]/20"
+              >
+                📂 Local MP3/WAV
+                <input
+                  type="file"
+                  accept=".mp3,.wav,.m4a,.ogg,audio/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    try {
+                      const f = e.target.files && e.target.files[0];
+                      if (f) loadLocalFile(f);
+                      e.target.value = '';
+                    } catch (err) {}
+                  }}
+                />
+              </label>
               <div className="hidden items-center gap-1 rounded-full border border-white/10 bg-white/[0.03] p-1 md:flex">
                 {VIEWS.map((v) => (
                   <button
@@ -1255,6 +1302,21 @@ export default function App() {
               {ERA_OPTIONS.map((r) => (
                 <Pill key={r.id} active={era === r.id} tone="green" onClick={() => setEra(r.id)}>
                   {r.label}
+                </Pill>
+              ))}
+            </div>
+          </div>
+          <div className="flex flex-col gap-2 lg:flex-row lg:items-center">
+            <span className="w-[110px] shrink-0 text-[10px] font-bold uppercase tracking-[0.18em] text-zinc-500">
+              Harmonic Key
+            </span>
+            <div className="no-scrollbar flex gap-1.5 overflow-x-auto pb-0.5">
+              <Pill active={keyFilter === 'all'} tone="cyan" onClick={() => setKeyFilter('all')}>
+                All
+              </Pill>
+              {allKeys.map((k) => (
+                <Pill key={k} active={keyFilter === k} tone="cyan" onClick={() => setKeyFilter(k)}>
+                  {k}
                 </Pill>
               ))}
             </div>
